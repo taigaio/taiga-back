@@ -19,6 +19,7 @@ from django.utils import timezone
 from taiga.base.utils import json
 from taiga.permissions.choices import MEMBERS_PERMISSIONS, ANON_PERMISSIONS
 from taiga.projects.issues import services
+from taiga.projects.issues.models import Issue
 from taiga.projects.userstories.models import UserStory
 from taiga.projects.occ import OCCResourceMixin
 
@@ -987,3 +988,74 @@ def test_promote_issue_to_us(client):
     assert us_response.data["total_watchers"] == 1
     assert us_response.data["total_attachments"] == 2
     assert us_response.data["total_comments"] == 1
+
+
+def test_promote_issue_to_us_with_minimum_permissions(client):
+    user = f.UserFactory.create()
+    project = f.ProjectFactory.create()
+    role = f.RoleFactory.create(project=project, permissions=["view_issues", "add_us"])
+    f.MembershipFactory.create(project=project, user=user, role=role)
+    issue = f.IssueFactory.create(project=project)
+
+    client.login(user)
+    url = reverse("issues-promote-to-user-story", kwargs={"pk": issue.pk})
+    promote_response = client.json.post(url, json.dumps({"project_id": project.id}))
+
+    assert promote_response.status_code == 200, promote_response.data
+    assert Issue.objects.filter(pk=issue.pk).exists()
+    us = UserStory.objects.get(project=project)
+    assert promote_response.data == [us.ref]
+    assert us.generated_from_issue_id == issue.id
+
+
+def test_promote_issue_to_us_denied_for_read_only_member(client):
+    user = f.UserFactory.create()
+    project = f.ProjectFactory.create()
+    role = f.RoleFactory.create(project=project, permissions=["view_issues"])
+    f.MembershipFactory.create(project=project, user=user, role=role)
+    issue = f.IssueFactory.create(project=project)
+
+    client.login(user)
+    url = reverse("issues-promote-to-user-story", kwargs={"pk": issue.pk})
+    promote_response = client.json.post(url, json.dumps({"project_id": project.id}))
+
+    assert promote_response.status_code == 403, promote_response.data
+    assert Issue.objects.filter(pk=issue.pk).exists()
+    assert not UserStory.objects.filter(project=project).exists()
+
+
+def test_promote_issue_to_us_rejects_project_mismatch(client):
+    user = f.UserFactory.create()
+    project_a = f.ProjectFactory.create()
+    project_b = f.ProjectFactory.create()
+
+    permissions = ["view_issues", "add_us"]
+    role_a = f.RoleFactory.create(project=project_a, permissions=permissions)
+    f.MembershipFactory.create(project=project_a, user=user, role=role_a)
+    role_b = f.RoleFactory.create(project=project_b, permissions=permissions)
+    f.MembershipFactory.create(project=project_b, user=user, role=role_b)
+
+    issue = f.IssueFactory.create(project=project_a)
+
+    client.login(user)
+    url = reverse("issues-promote-to-user-story", kwargs={"pk": issue.pk})
+    promote_response = client.json.post(url, json.dumps({"project_id": project_b.id}))
+
+    assert promote_response.status_code == 400, promote_response.data
+    assert Issue.objects.filter(pk=issue.pk).exists()
+    assert not UserStory.objects.filter(project=project_a).exists()
+    assert not UserStory.objects.filter(project=project_b).exists()
+
+
+def test_promote_issue_to_us_does_not_leak_invisible_issue(client):
+    user = f.UserFactory.create()
+    project = f.ProjectFactory.create()
+    issue = f.IssueFactory.create(project=project)
+
+    client.login(user)
+    url = reverse("issues-promote-to-user-story", kwargs={"pk": issue.pk})
+    promote_response = client.json.post(url, json.dumps({"project_id": project.id}))
+
+    assert promote_response.status_code == 404, promote_response.data
+    assert Issue.objects.filter(pk=issue.pk).exists()
+    assert not UserStory.objects.filter(project=project).exists()

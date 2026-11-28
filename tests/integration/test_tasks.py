@@ -18,6 +18,7 @@ from django.utils import timezone
 
 from taiga.base.utils import json
 from taiga.permissions.choices import MEMBERS_PERMISSIONS, ANON_PERMISSIONS
+from taiga.projects import choices as project_choices
 from taiga.projects.occ import OCCResourceMixin
 from taiga.projects.tasks import services
 from taiga.projects.tasks.models import Task
@@ -1164,3 +1165,76 @@ def test_promote_task_to_us(client):
     # check if task is deleted
     assert us_response.data["from_task_ref"] == us.from_task_ref
     assert not Task.objects.filter(pk=task.id).exists()
+
+
+def test_promote_task_to_us_with_minimum_permissions(client):
+    user = f.UserFactory.create()
+    project = f.ProjectFactory.create()
+    role = f.RoleFactory.create(project=project,
+                                permissions=["view_tasks", "delete_task", "add_us"])
+    f.MembershipFactory.create(project=project, user=user, role=role)
+    task = f.TaskFactory.create(project=project)
+
+    client.login(user)
+    url = reverse("tasks-promote-to-user-story", kwargs={"pk": task.pk})
+    promote_response = client.json.post(url, json.dumps({"project_id": project.id}))
+
+    assert promote_response.status_code == 200, promote_response.data
+    assert not Task.objects.filter(pk=task.pk).exists()
+    us = UserStory.objects.get(project=project)
+    assert promote_response.data == [us.ref]
+    assert us.from_task_ref == "Task #{}".format(task.ref)
+
+
+@pytest.mark.parametrize("role_permissions", [
+    ["view_tasks", "add_us"],
+    ["view_tasks", "delete_task"],
+])
+def test_promote_task_to_us_denied_when_missing_one_permission(client, role_permissions):
+    user = f.UserFactory.create()
+    project = f.ProjectFactory.create()
+    role = f.RoleFactory.create(project=project, permissions=role_permissions)
+    f.MembershipFactory.create(project=project, user=user, role=role)
+    task = f.TaskFactory.create(project=project)
+
+    client.login(user)
+    url = reverse("tasks-promote-to-user-story", kwargs={"pk": task.pk})
+    promote_response = client.json.post(url, json.dumps({"project_id": project.id}))
+
+    assert promote_response.status_code == 403, promote_response.data
+    assert Task.objects.filter(pk=task.pk).exists()
+    assert not UserStory.objects.filter(project=project).exists()
+
+
+@pytest.mark.parametrize("project_kwargs, expected_status", [
+    ({"archived_code": project_choices.ArchivedCode.ARCHIVED_BY_STAFF}, 403),
+    ({"blocked_code": project_choices.BLOCKED_BY_STAFF}, 451),
+])
+def test_promote_task_to_us_denied_in_archived_or_blocked_project(client, project_kwargs,
+                                                                  expected_status):
+    user = f.UserFactory.create()
+    project = f.ProjectFactory.create(owner=user, **project_kwargs)
+    f.MembershipFactory.create(project=project, user=user, is_admin=True)
+    task = f.TaskFactory.create(project=project)
+
+    client.login(user)
+    url = reverse("tasks-promote-to-user-story", kwargs={"pk": task.pk})
+    promote_response = client.json.post(url, json.dumps({"project_id": project.id}))
+
+    assert promote_response.status_code == expected_status, promote_response.data
+    assert Task.objects.filter(pk=task.pk).exists()
+    assert not UserStory.objects.filter(project=project).exists()
+
+
+def test_promote_task_to_us_does_not_leak_invisible_task(client):
+    user = f.UserFactory.create()
+    project = f.ProjectFactory.create()
+    task = f.TaskFactory.create(project=project)
+
+    client.login(user)
+    url = reverse("tasks-promote-to-user-story", kwargs={"pk": task.pk})
+    promote_response = client.json.post(url, json.dumps({"project_id": project.id}))
+
+    assert promote_response.status_code == 404, promote_response.data
+    assert Task.objects.filter(pk=task.pk).exists()
+    assert not UserStory.objects.filter(project=project).exists()
