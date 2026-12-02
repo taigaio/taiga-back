@@ -30,7 +30,8 @@ class IssuePermission(TaigaResourcePermission):
     downvote_perms = IsAuthenticated() & HasProjectPerm('view_issues')
     watch_perms = IsAuthenticated() & HasProjectPerm('view_issues')
     unwatch_perms = IsAuthenticated() & HasProjectPerm('view_issues')
-    promote_to_us_perms = IsAuthenticated() & HasProjectPerm('add_us')
+    promote_to_us_perms = (IsAuthenticated() & HasProjectPerm('view_issues') &
+                           HasProjectPerm('add_us'))
 
 
 class IssueVotersPermission(TaigaResourcePermission):
