@@ -32,7 +32,7 @@ class IsCommentProjectAdmin(PermissionComponent):
 
 
 class EpicHistoryPermission(TaigaResourcePermission):
-    retrieve_perms = HasProjectPerm('view_project')
+    retrieve_perms = HasProjectPerm('view_epics')
     edit_comment_perms =  IsCommentProjectAdmin() | IsCommentOwner()
     delete_comment_perms = IsCommentProjectAdmin() | IsCommentOwner()
     undelete_comment_perms = IsCommentProjectAdmin() | IsCommentDeleter()
@@ -40,7 +40,7 @@ class EpicHistoryPermission(TaigaResourcePermission):
 
 
 class UserStoryHistoryPermission(TaigaResourcePermission):
-    retrieve_perms = HasProjectPerm('view_project')
+    retrieve_perms = HasProjectPerm('view_us')
     edit_comment_perms =  IsCommentProjectAdmin() | IsCommentOwner()
     delete_comment_perms = IsCommentProjectAdmin() | IsCommentOwner()
     undelete_comment_perms = IsCommentProjectAdmin() | IsCommentDeleter()
@@ -48,7 +48,7 @@ class UserStoryHistoryPermission(TaigaResourcePermission):
 
 
 class TaskHistoryPermission(TaigaResourcePermission):
-    retrieve_perms = HasProjectPerm('view_project')
+    retrieve_perms = HasProjectPerm('view_tasks')
     edit_comment_perms =  IsCommentProjectAdmin() | IsCommentOwner()
     delete_comment_perms = IsCommentProjectAdmin() | IsCommentOwner()
     undelete_comment_perms = IsCommentProjectAdmin() | IsCommentDeleter()
@@ -56,7 +56,7 @@ class TaskHistoryPermission(TaigaResourcePermission):
 
 
 class IssueHistoryPermission(TaigaResourcePermission):
-    retrieve_perms = HasProjectPerm('view_project')
+    retrieve_perms = HasProjectPerm('view_issues')
     edit_comment_perms =  IsCommentProjectAdmin() | IsCommentOwner()
     delete_comment_perms = IsCommentProjectAdmin() | IsCommentOwner()
     undelete_comment_perms = IsCommentProjectAdmin() | IsCommentDeleter()
@@ -64,7 +64,7 @@ class IssueHistoryPermission(TaigaResourcePermission):
 
 
 class WikiHistoryPermission(TaigaResourcePermission):
-    retrieve_perms = HasProjectPerm('view_project')
+    retrieve_perms = HasProjectPerm('view_wiki_pages')
     edit_comment_perms =  IsCommentProjectAdmin() | IsCommentOwner()
     delete_comment_perms = IsCommentProjectAdmin() | IsCommentOwner()
     undelete_comment_perms = IsCommentProjectAdmin() | IsCommentDeleter()
