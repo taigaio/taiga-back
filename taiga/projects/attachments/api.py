@@ -51,6 +51,11 @@ class BaseAttachmentViewSet(HistoryResourceMixin, WatchedResourceMixin,
         app_name, model = self.content_type.split(".", 1)
         return get_object_or_404(ContentType, app_label=app_name, model=model)
 
+    def get_queryset(self):
+        # Attachments ids are shared between types, so each type endpoint must
+        # not expose the attachments of the other ones (retrieve skips filters).
+        return super().get_queryset().filter(content_type=self.get_content_type())
+
     def pre_save(self, obj):
         if not obj.id:
             obj.content_type = self.get_content_type()

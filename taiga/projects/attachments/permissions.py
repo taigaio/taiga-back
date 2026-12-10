@@ -8,12 +8,19 @@
 from taiga.base.api.permissions import (TaigaResourcePermission, HasProjectPerm,
                                         AllowAny, PermissionComponent)
 
+from taiga.projects.models import Membership
+
 
 class IsAttachmentOwnerPerm(PermissionComponent):
     def check_permissions(self, request, view, obj=None):
-        if obj and obj.owner and request.user.is_authenticated:
-            return request.user == obj.owner
-        return False
+        if not (obj and obj.owner and request.user.is_authenticated):
+            return False
+        if request.user != obj.owner:
+            return False
+        project = getattr(obj, "project", None)
+        if project is None:
+            return False
+        return Membership.objects.filter(project=project, user=request.user).exists()
 
 class CommentAttachmentPerm(PermissionComponent):
     def check_permissions(self, request, view, obj=None):
