@@ -204,7 +204,7 @@ def test_expelled_author_cannot_manage_its_comment(client, entity):
 
 def test_member_author_manages_its_comment(client, entity):
     project = build_private_project()
-    author = add_member(project, [entity.comment_perm])
+    author = add_member(project, [entity.perm, entity.comment_perm])
     obj = entity.factory(project=project)
     history_entry = create_history_entry(obj, "legit comment", author)
 
@@ -218,6 +218,27 @@ def test_member_author_manages_its_comment(client, entity):
     history_entry.refresh_from_db()
     assert history_entry.comment == "edited"
     assert history_entry.delete_comment_date is None
+
+
+def test_author_loses_history_access_after_role_change(client, entity):
+    project = build_private_project()
+    author = add_member(project, [entity.perm, entity.comment_perm])
+    obj = entity.factory(project=project)
+    history_entry = create_history_entry(obj, "original", author)
+    active_entry = create_history_entry(obj, "another comment", author)
+
+    client.login(author)
+    assert post_action(client, entity, "edit_comment", obj, history_entry,
+                       {"comment": "edited"}).status_code == 200
+    assert post_action(client, entity, "delete_comment", obj, history_entry).status_code == 200
+
+    membership = Membership.objects.get(project=project, user=author)
+    membership.role = f.RoleFactory(project=project, permissions=[])
+    membership.save(update_fields=["role"])
+
+    assert client.get(action_url(entity, "comment_versions", obj, history_entry)).status_code == 403
+    assert post_action(client, entity, "delete_comment", obj, active_entry).status_code == 403
+    assert post_action(client, entity, "undelete_comment", obj, history_entry).status_code == 403
 
 
 def test_current_project_permissions_control_comment_editing(client, entity):

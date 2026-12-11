@@ -11,6 +11,9 @@ from django.urls import reverse
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test.client import BOUNDARY, MULTIPART_CONTENT, encode_multipart
 
+from taiga.projects.attachments.permissions import RawAttachmentPermission
+from taiga.projects.models import Membership
+
 from tests import factories as f
 from tests.utils import disconnect_signals, reconnect_signals
 
@@ -114,6 +117,73 @@ def test_expelled_owner_cannot_use_its_attachment(client, entity):
     assert client.get(list_url).data == []
     assert client.post(list_url, create_payload(entity, obj)).status_code == 403
     assert client.delete(url).status_code == 403
+
+
+@pytest.mark.parametrize("keeps_modify_permission", [False, True])
+def test_owner_without_view_permission_cannot_manage_attachment(client, entity,
+                                                                keeps_modify_permission):
+    project = build_private_project()
+    obj = entity.factory(project=project)
+    owner = add_member(project, [entity.view_perm, entity.modify_perm])
+    membership = Membership.objects.get(project=project, user=owner)
+    attachment = entity.attachment_factory(project=project, content_object=obj, owner=owner)
+    url = detail_url(entity, attachment)
+    membership.role = f.RoleFactory(
+        project=project, permissions=[entity.modify_perm] if keeps_modify_permission else []
+    )
+    membership.save(update_fields=["role"])
+    client.login(owner)
+
+    assert client.get(url).status_code == 403
+    assert client.patch(url, json.dumps({"description": "changed"}),
+                        content_type="application/json").status_code == 403
+    assert client.delete(url).status_code == 403
+
+
+def test_raw_attachment_follows_owner_role_changes(rf, entity):
+    project = build_private_project()
+    obj = entity.factory(project=project)
+    owner = add_member(project, [entity.view_perm])
+    membership = Membership.objects.get(project=project, user=owner)
+    original_role = membership.role
+    attachment = entity.attachment_factory(project=project, content_object=obj, owner=owner)
+
+    request = rf.get("/")
+    request.user = owner
+    assert RawAttachmentPermission(request, None).check_permissions("retrieve", attachment)
+
+    membership.role = f.RoleFactory(project=project, permissions=[])
+    membership.save(update_fields=["role"])
+    request.user = type(owner).objects.get(pk=owner.pk)
+    assert not RawAttachmentPermission(request, None).check_permissions("retrieve", attachment)
+
+    membership.role = original_role
+    membership.save(update_fields=["role"])
+    request.user = type(owner).objects.get(pk=owner.pk)
+    assert RawAttachmentPermission(request, None).check_permissions("retrieve", attachment)
+
+
+def test_raw_attachment_denies_former_owner(rf, entity):
+    project = build_private_project()
+    obj = entity.factory(project=project)
+    owner = add_member(project, [entity.view_perm])
+    attachment = entity.attachment_factory(project=project, content_object=obj, owner=owner)
+    Membership.objects.get(project=project, user=owner).delete()
+
+    request = rf.get("/")
+    request.user = owner
+
+    assert not RawAttachmentPermission(request, None).check_permissions("retrieve", attachment)
+
+
+def test_raw_attachment_denies_unauthorized_external_user(rf, entity):
+    project = build_private_project()
+    obj = entity.factory(project=project)
+    attachment = entity.attachment_factory(project=project, content_object=obj)
+    request = rf.get("/")
+    request.user = f.UserFactory()
+
+    assert not RawAttachmentPermission(request, None).check_permissions("retrieve", attachment)
 
 
 def test_expelled_owner_cannot_read_attachment_after_file_replacement(client, entity):
@@ -227,14 +297,13 @@ def test_modify_member_manages_attachments(client, entity):
     assert client.delete(url).status_code == 204
 
 
-def test_expelled_owner_cannot_bulk_update_order(client, entity):
+def test_bulk_update_order_requires_modify_permission(client, entity):
     project = build_private_project()
     obj = entity.factory(project=project)
     expelled = f.UserFactory()
     membership = f.create_membership(project=project, user=expelled,
                                      role=f.RoleFactory(project=project,
-                                                        permissions=[entity.view_perm,
-                                                                     entity.modify_perm]))
+                                                        permissions=[entity.modify_perm]))
     attachment = entity.attachment_factory(project=project, content_object=obj, owner=expelled)
 
     data = {"object_id": obj.pk, "after_attachment_id": None,

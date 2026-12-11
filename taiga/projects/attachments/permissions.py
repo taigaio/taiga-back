@@ -30,68 +30,67 @@ class CommentAttachmentPerm(PermissionComponent):
 
 
 class EpicAttachmentPermission(TaigaResourcePermission):
-    retrieve_perms = HasProjectPerm('view_epics') | IsAttachmentOwnerPerm()
+    retrieve_perms = HasProjectPerm('view_epics')
     create_perms = HasProjectPerm('modify_epic') | (CommentAttachmentPerm() & HasProjectPerm('comment_epic'))
     update_perms = HasProjectPerm('modify_epic') | IsAttachmentOwnerPerm()
     partial_update_perms = HasProjectPerm('modify_epic') | IsAttachmentOwnerPerm()
-    bulk_update_order_perms = HasProjectPerm('modify_epic') | IsAttachmentOwnerPerm()
+    bulk_update_order_perms = HasProjectPerm('modify_epic')
     destroy_perms = HasProjectPerm('modify_epic') | IsAttachmentOwnerPerm()
     list_perms = AllowAny()
 
 
 class UserStoryAttachmentPermission(TaigaResourcePermission):
-    retrieve_perms = HasProjectPerm('view_us') | IsAttachmentOwnerPerm()
+    retrieve_perms = HasProjectPerm('view_us')
     create_perms = HasProjectPerm('modify_us') | (CommentAttachmentPerm() & HasProjectPerm('comment_us'))
     update_perms = HasProjectPerm('modify_us') | IsAttachmentOwnerPerm()
     partial_update_perms = HasProjectPerm('modify_us') | IsAttachmentOwnerPerm()
-    bulk_update_order_perms = HasProjectPerm('modify_us') | IsAttachmentOwnerPerm()
+    bulk_update_order_perms = HasProjectPerm('modify_us')
     destroy_perms = HasProjectPerm('modify_us') | IsAttachmentOwnerPerm()
     list_perms = AllowAny()
 
 
 class TaskAttachmentPermission(TaigaResourcePermission):
-    retrieve_perms = HasProjectPerm('view_tasks') | IsAttachmentOwnerPerm()
+    retrieve_perms = HasProjectPerm('view_tasks')
     create_perms = HasProjectPerm('modify_task') | (CommentAttachmentPerm() & HasProjectPerm('comment_task'))
     update_perms = HasProjectPerm('modify_task') | IsAttachmentOwnerPerm()
     partial_update_perms = HasProjectPerm('modify_task') | IsAttachmentOwnerPerm()
-    bulk_update_order_perms = HasProjectPerm('modify_task') | IsAttachmentOwnerPerm()
+    bulk_update_order_perms = HasProjectPerm('modify_task')
     destroy_perms = HasProjectPerm('modify_task') | IsAttachmentOwnerPerm()
     list_perms = AllowAny()
 
 
 class IssueAttachmentPermission(TaigaResourcePermission):
-    retrieve_perms = HasProjectPerm('view_issues') | IsAttachmentOwnerPerm()
+    retrieve_perms = HasProjectPerm('view_issues')
     create_perms = HasProjectPerm('modify_issue') | (CommentAttachmentPerm() & HasProjectPerm('comment_issue'))
     update_perms = HasProjectPerm('modify_issue') | IsAttachmentOwnerPerm()
     partial_update_perms = HasProjectPerm('modify_issue') | IsAttachmentOwnerPerm()
-    bulk_update_order_perms = HasProjectPerm('modify_issue') | IsAttachmentOwnerPerm()
+    bulk_update_order_perms = HasProjectPerm('modify_issue')
     destroy_perms = HasProjectPerm('modify_issue') | IsAttachmentOwnerPerm()
     list_perms = AllowAny()
 
 
 class WikiAttachmentPermission(TaigaResourcePermission):
-    retrieve_perms = HasProjectPerm('view_wiki_pages') | IsAttachmentOwnerPerm()
+    retrieve_perms = HasProjectPerm('view_wiki_pages')
     create_perms = HasProjectPerm('modify_wiki_page') | (CommentAttachmentPerm() & HasProjectPerm('comment_wiki_page'))
     update_perms = HasProjectPerm('modify_wiki_page') | IsAttachmentOwnerPerm()
     partial_update_perms = HasProjectPerm('modify_wiki_page') | IsAttachmentOwnerPerm()
-    bulk_update_order_perms = HasProjectPerm('modify_wiki_page') | IsAttachmentOwnerPerm()
+    bulk_update_order_perms = HasProjectPerm('modify_wiki_page')
     destroy_perms = HasProjectPerm('modify_wiki_page') | IsAttachmentOwnerPerm()
     list_perms = AllowAny()
 
 
 class RawAttachmentPerm(PermissionComponent):
     def check_permissions(self, request, view, obj=None):
-        is_owner = IsAttachmentOwnerPerm().check_permissions(request, view, obj)
         if obj.content_type.app_label == "epics" and obj.content_type.model == "epic":
-            return EpicAttachmentPermission(request, view).check_permissions('retrieve', obj) or is_owner
+            return EpicAttachmentPermission(request, view).check_permissions('retrieve', obj)
         elif obj.content_type.app_label == "userstories" and obj.content_type.model == "userstory":
-            return UserStoryAttachmentPermission(request, view).check_permissions('retrieve', obj) or is_owner
+            return UserStoryAttachmentPermission(request, view).check_permissions('retrieve', obj)
         elif obj.content_type.app_label == "tasks" and obj.content_type.model == "task":
-            return TaskAttachmentPermission(request, view).check_permissions('retrieve', obj) or is_owner
+            return TaskAttachmentPermission(request, view).check_permissions('retrieve', obj)
         elif obj.content_type.app_label == "issues" and obj.content_type.model == "issue":
-            return IssueAttachmentPermission(request, view).check_permissions('retrieve', obj) or is_owner
+            return IssueAttachmentPermission(request, view).check_permissions('retrieve', obj)
         elif obj.content_type.app_label == "wiki" and obj.content_type.model == "wikipage":
-            return WikiAttachmentPermission(request, view).check_permissions('retrieve', obj) or is_owner
+            return WikiAttachmentPermission(request, view).check_permissions('retrieve', obj)
         return False
 
 
