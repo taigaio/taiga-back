@@ -88,14 +88,10 @@ class HistoryViewSet(ReadOnlyListViewSet):
         if history_entry is None:
             return response.NotFound()
 
-        obj = services.get_instance_from_key(history_entry.key)
-        comment = request.DATA.get("comment", None)
-
+        self.check_permissions(request, 'edit_comment_project', obj)
         self.check_permissions(request, 'edit_comment', history_entry)
 
-        if history_entry is None:
-            return response.NotFound()
-
+        comment = request.DATA.get("comment", None)
         if comment is None:
             return response.BadRequest({"error": _("comment is required")})
 
