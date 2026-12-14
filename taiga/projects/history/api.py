@@ -70,6 +70,7 @@ class HistoryViewSet(ReadOnlyListViewSet):
             return response.NotFound()
 
         self.check_permissions(request, 'retrieve', obj)
+        self.check_permissions(request, 'comment_member', obj)
         self.check_permissions(request, 'comment_versions', history_entry)
 
         if history_entry is None:
@@ -138,6 +139,7 @@ class HistoryViewSet(ReadOnlyListViewSet):
             return response.NotFound()
 
         self.check_permissions(request, 'comment_project', obj)
+        self.check_permissions(request, 'comment_member', obj)
         self.check_permissions(request, 'delete_comment', history_entry)
 
         if history_entry is None:
@@ -160,6 +162,7 @@ class HistoryViewSet(ReadOnlyListViewSet):
             return response.NotFound()
 
         self.check_permissions(request, 'comment_project', obj)
+        self.check_permissions(request, 'comment_member', obj)
         self.check_permissions(request, 'undelete_comment', history_entry)
 
         if history_entry is None:

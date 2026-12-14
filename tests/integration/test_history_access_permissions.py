@@ -265,6 +265,28 @@ def test_current_project_permissions_control_comment_editing(client, entity):
     assert history_entry.comment == "edited"
 
 
+def test_moved_comment_uses_current_project_membership(client, entity):
+    source = build_private_project()
+    target = f.ProjectFactory(is_private=False, anon_permissions=[],
+                              public_permissions=[entity.perm, entity.comment_perm])
+    author = add_member(source, [entity.perm, entity.comment_perm])
+    obj = entity.factory(project=source)
+    entry = create_history_entry(obj, "original", author)
+    type(obj).objects.filter(pk=obj.pk).update(project=target)
+
+    client.login(author)
+    versions = action_url(entity, "comment_versions", obj, entry)
+    assert client.get(versions).status_code == 403
+    assert post_action(client, entity, "delete_comment", obj, entry).status_code == 403
+
+    admin = f.UserFactory()
+    f.MembershipFactory(project=target, user=admin, is_admin=True)
+    client.login(admin)
+    assert client.get(versions).status_code == 200
+    assert post_action(client, entity, "delete_comment", obj, entry).status_code == 200
+    assert post_action(client, entity, "undelete_comment", obj, entry).status_code == 200
+
+
 def test_member_author_with_only_view_permission_cannot_edit(client, entity):
     project = build_private_project()
     author = add_member(project, [entity.perm])
