@@ -6,10 +6,10 @@
 # Copyright (c) 2021-present Kaleidos INC
 
 from taiga.base.api.permissions import (TaigaResourcePermission, HasProjectPerm,
-                                        IsProjectAdmin, AllowAny,
-                                        IsObjectOwner, PermissionComponent)
+                                        IsAuthenticated, PermissionComponent)
 
 from taiga.permissions.services import is_project_admin
+from taiga.projects.models import Membership
 from taiga.projects.history.services import get_model_from_key, get_pk_from_key
 
 
@@ -23,6 +23,13 @@ class IsCommentOwner(PermissionComponent):
         return obj.user and obj.user.get("pk", "not-pk") == request.user.pk
 
 
+class IsCommentProjectMember(PermissionComponent):
+    def check_permissions(self, request, view, obj=None):
+        if not (obj and request.user.is_authenticated):
+            return False
+        return Membership.objects.filter(project=obj.project, user=request.user).exists()
+
+
 class IsCommentProjectAdmin(PermissionComponent):
     def check_permissions(self, request, view, obj=None):
         model = get_model_from_key(obj.key)
@@ -31,41 +38,34 @@ class IsCommentProjectAdmin(PermissionComponent):
         return is_project_admin(request.user, project)
 
 
-class EpicHistoryPermission(TaigaResourcePermission):
-    retrieve_perms = HasProjectPerm('view_project')
-    edit_comment_perms =  IsCommentProjectAdmin() | IsCommentOwner()
+class HistoryPermission(TaigaResourcePermission):
+    comment_member_perms = IsCommentProjectMember()
+    edit_comment_perms = IsCommentOwner() | IsCommentProjectAdmin()
     delete_comment_perms = IsCommentProjectAdmin() | IsCommentOwner()
     undelete_comment_perms = IsCommentProjectAdmin() | IsCommentDeleter()
     comment_versions_perms = IsCommentProjectAdmin() | IsCommentOwner()
 
 
-class UserStoryHistoryPermission(TaigaResourcePermission):
-    retrieve_perms = HasProjectPerm('view_project')
-    edit_comment_perms =  IsCommentProjectAdmin() | IsCommentOwner()
-    delete_comment_perms = IsCommentProjectAdmin() | IsCommentOwner()
-    undelete_comment_perms = IsCommentProjectAdmin() | IsCommentDeleter()
-    comment_versions_perms = IsCommentProjectAdmin() | IsCommentOwner()
+class EpicHistoryPermission(HistoryPermission):
+    retrieve_perms = HasProjectPerm('view_epics')
+    comment_project_perms = IsAuthenticated() & HasProjectPerm('comment_epic')
 
 
-class TaskHistoryPermission(TaigaResourcePermission):
-    retrieve_perms = HasProjectPerm('view_project')
-    edit_comment_perms =  IsCommentProjectAdmin() | IsCommentOwner()
-    delete_comment_perms = IsCommentProjectAdmin() | IsCommentOwner()
-    undelete_comment_perms = IsCommentProjectAdmin() | IsCommentDeleter()
-    comment_versions_perms = IsCommentProjectAdmin() | IsCommentOwner()
+class UserStoryHistoryPermission(HistoryPermission):
+    retrieve_perms = HasProjectPerm('view_us')
+    comment_project_perms = IsAuthenticated() & HasProjectPerm('comment_us')
 
 
-class IssueHistoryPermission(TaigaResourcePermission):
-    retrieve_perms = HasProjectPerm('view_project')
-    edit_comment_perms =  IsCommentProjectAdmin() | IsCommentOwner()
-    delete_comment_perms = IsCommentProjectAdmin() | IsCommentOwner()
-    undelete_comment_perms = IsCommentProjectAdmin() | IsCommentDeleter()
-    comment_versions_perms = IsCommentProjectAdmin() | IsCommentOwner()
+class TaskHistoryPermission(HistoryPermission):
+    retrieve_perms = HasProjectPerm('view_tasks')
+    comment_project_perms = IsAuthenticated() & HasProjectPerm('comment_task')
 
 
-class WikiHistoryPermission(TaigaResourcePermission):
-    retrieve_perms = HasProjectPerm('view_project')
-    edit_comment_perms =  IsCommentProjectAdmin() | IsCommentOwner()
-    delete_comment_perms = IsCommentProjectAdmin() | IsCommentOwner()
-    undelete_comment_perms = IsCommentProjectAdmin() | IsCommentDeleter()
-    comment_versions_perms = IsCommentProjectAdmin() | IsCommentOwner()
+class IssueHistoryPermission(HistoryPermission):
+    retrieve_perms = HasProjectPerm('view_issues')
+    comment_project_perms = IsAuthenticated() & HasProjectPerm('comment_issue')
+
+
+class WikiHistoryPermission(HistoryPermission):
+    retrieve_perms = HasProjectPerm('view_wiki_pages')
+    comment_project_perms = IsAuthenticated() & HasProjectPerm('comment_wiki_page')
