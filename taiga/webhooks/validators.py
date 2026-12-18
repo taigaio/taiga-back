@@ -21,6 +21,12 @@ class WebhookValidator(validators.ModelValidator):
     class Meta:
         model = Webhook
 
+    def validate_project(self, attrs, source):
+        if self.object is not None and self.object.project != attrs.get("project"):
+            raise ValidationError(_("Invalid operation"))
+
+        return attrs
+
     def validate_url(self, attrs, source):
         if not settings.WEBHOOKS_ALLOW_PRIVATE_ADDRESS:
             host = urlparse(attrs[source]).hostname

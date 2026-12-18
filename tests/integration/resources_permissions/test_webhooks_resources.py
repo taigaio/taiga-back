@@ -218,6 +218,52 @@ def test_webhook_patch(client, data):
     assert results == [401, 403, 451]
 
 
+def test_webhook_update_cannot_reassign_to_private_project_without_permissions(client, data):
+    client.login(data.project_owner)
+    url = reverse('webhooks-detail', kwargs={"pk": data.webhook1.pk})
+
+    response = client.patch(url, json.dumps({"project": data.project2.pk}), content_type="application/json")
+
+    assert response.status_code == 400
+    assert response.data["project"] == ["Invalid operation"]
+    data.webhook1.refresh_from_db()
+    assert data.webhook1.project_id == data.project1.pk
+
+
+def test_webhook_update_cannot_reassign_to_another_administered_project(client, data):
+    other_project = f.ProjectFactory(is_private=True,
+                                     anon_permissions=[],
+                                     public_permissions=[],
+                                     owner=data.project_owner)
+    f.MembershipFactory(project=other_project,
+                        user=data.project_owner,
+                        is_admin=True)
+    client.login(data.project_owner)
+    url = reverse('webhooks-detail', kwargs={"pk": data.webhook1.pk})
+
+    response = client.patch(url, json.dumps({"project": other_project.pk}), content_type="application/json")
+
+    assert response.status_code == 400
+    assert response.data["project"] == ["Invalid operation"]
+    data.webhook1.refresh_from_db()
+    assert data.webhook1.project_id == data.project1.pk
+
+
+def test_webhook_put_cannot_reassign_project(client, data):
+    webhook_data = WebhookSerializer(data.webhook1).data
+    webhook_data["project"] = data.project2.pk
+    webhook_data["key"] = "test"
+    client.login(data.project_owner)
+    url = reverse('webhooks-detail', kwargs={"pk": data.webhook1.pk})
+
+    response = client.put(url, json.dumps(webhook_data), content_type="application/json")
+
+    assert response.status_code == 400
+    assert response.data["project"] == ["Invalid operation"]
+    data.webhook1.refresh_from_db()
+    assert data.webhook1.project_id == data.project1.pk
+
+
 def test_webhook_action_test(client, data):
     url1 = reverse('webhooks-test', kwargs={"pk": data.webhook1.pk})
     url2 = reverse('webhooks-test', kwargs={"pk": data.webhook2.pk})
