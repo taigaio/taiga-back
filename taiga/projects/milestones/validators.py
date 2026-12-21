@@ -38,12 +38,18 @@ class _UserStoryMilestoneBulkValidator(validators.Validator):
     order = serializers.IntegerField()
 
 
-class UpdateMilestoneBulkValidator(MilestoneExistsValidator,
-                                   ProjectExistsValidator,
-                                   validators.Validator):
+class UpdateMilestoneBulkValidator(ProjectExistsValidator, validators.Validator):
     project_id = serializers.IntegerField()
     milestone_id = serializers.IntegerField()
     bulk_stories = _UserStoryMilestoneBulkValidator(many=True)
+
+    def validate_milestone_id(self, attrs, source):
+        if not models.Milestone.objects.filter(
+            project__id=attrs["project_id"],
+            id=attrs[source],
+        ).exists():
+            raise ValidationError(_("The milestone isn't valid for the project"))
+        return attrs
 
     def validate_bulk_stories(self, attrs, source):
         filters = {
