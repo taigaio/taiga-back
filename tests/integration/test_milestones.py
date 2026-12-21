@@ -14,11 +14,20 @@ from django.urls import reverse
 from django.utils import timezone
 
 from taiga.base.utils import json
+from taiga.permissions.choices import ANON_PERMISSIONS, MEMBERS_PERMISSIONS
+from taiga.projects.milestones.models import Milestone
 
 from .. import factories as f
 
 
 pytestmark = pytest.mark.django_db
+
+
+def _create_project_with_admin(**project_kwargs):
+    project = f.create_project(**project_kwargs)
+    user = f.UserFactory.create()
+    f.create_membership(project=project, user=user, is_admin=True)
+    return project, user
 
 
 def test_update_milestone_with_userstories_list(client):
@@ -401,3 +410,164 @@ def test_api_move_issues_to_sprint_does_not_allow_issues_of_other_project(client
 
     issue2.refresh_from_db()
     assert issue2.milestone_id == issue2_milestone_id
+
+
+def test_api_move_userstories_to_sprint_rejects_private_project_milestone(client):
+    source_project, user = _create_project_with_admin(is_private=True)
+    source_milestone = f.MilestoneFactory.create(project=source_project, owner=user)
+    user_story = f.create_userstory(project=source_project, owner=user,
+                                    milestone=source_milestone, sprint_order=1)
+    task = f.create_task(project=source_project, owner=user, user_story=user_story,
+                         milestone=source_milestone, taskboard_order=1)
+
+    destination_project = f.create_project(is_private=True)
+    destination_milestone = f.MilestoneFactory.create(project=destination_project)
+    destination_story = f.create_userstory(project=destination_project,
+                                           milestone=destination_milestone, sprint_order=1)
+
+    url = reverse("milestones-move-userstories-to-sprint", kwargs={"pk": source_milestone.pk})
+    data = {
+        "project_id": source_project.id,
+        "milestone_id": destination_milestone.id,
+        "bulk_stories": [{"us_id": user_story.id, "order": 1}],
+    }
+    client.login(user)
+
+    response = client.json.post(url, json.dumps(data))
+
+    assert response.status_code == 400, response.data
+    assert "milestone_id" in response.data
+
+    user_story.refresh_from_db()
+    task.refresh_from_db()
+    assert user_story.milestone_id == source_milestone.id
+    assert user_story.sprint_order == 1
+    assert task.milestone_id == source_milestone.id
+    assert list(destination_milestone.user_stories.order_by("id")
+                .values_list("id", "sprint_order")) == [(destination_story.id, 1)]
+
+
+def test_api_move_userstories_to_sprint_rejects_public_project_milestone(client):
+    source_project, user = _create_project_with_admin(is_private=True)
+    source_milestone = f.MilestoneFactory.create(project=source_project, owner=user)
+    user_story = f.create_userstory(project=source_project, owner=user,
+                                    milestone=source_milestone, sprint_order=1)
+
+    destination_project = f.create_project(
+        is_private=False,
+        anon_permissions=[perm[0] for perm in ANON_PERMISSIONS],
+        public_permissions=[perm[0] for perm in MEMBERS_PERMISSIONS],
+    )
+    destination_milestone = f.MilestoneFactory.create(project=destination_project)
+
+    url = reverse("milestones-move-userstories-to-sprint", kwargs={"pk": source_milestone.pk})
+    data = {
+        "project_id": source_project.id,
+        "milestone_id": destination_milestone.id,
+        "bulk_stories": [{"us_id": user_story.id, "order": 1}],
+    }
+    client.login(user)
+
+    response = client.json.post(url, json.dumps(data))
+
+    assert response.status_code == 400, response.data
+    assert "milestone_id" in response.data
+
+    user_story.refresh_from_db()
+    assert user_story.milestone_id == source_milestone.id
+    assert destination_milestone.user_stories.count() == 0
+
+
+def test_api_move_userstories_to_sprint_rejects_when_user_admins_both_projects(client):
+    source_project, user = _create_project_with_admin(is_private=True)
+    source_milestone = f.MilestoneFactory.create(project=source_project, owner=user)
+    user_story = f.create_userstory(project=source_project, owner=user,
+                                    milestone=source_milestone, sprint_order=1)
+    task = f.create_task(project=source_project, owner=user, user_story=user_story,
+                         milestone=source_milestone, taskboard_order=1)
+
+    destination_project = f.create_project(is_private=True)
+    f.create_membership(project=destination_project, user=user, is_admin=True)
+    destination_milestone = f.MilestoneFactory.create(project=destination_project, owner=user)
+
+    url = reverse("milestones-move-userstories-to-sprint", kwargs={"pk": source_milestone.pk})
+    data = {
+        "project_id": source_project.id,
+        "milestone_id": destination_milestone.id,
+        "bulk_stories": [{"us_id": user_story.id, "order": 1}],
+    }
+    client.login(user)
+
+    response = client.json.post(url, json.dumps(data))
+
+    assert response.status_code == 400, response.data
+    assert "milestone_id" in response.data
+
+    user_story.refresh_from_db()
+    task.refresh_from_db()
+    assert user_story.milestone_id == source_milestone.id
+    assert task.milestone_id == source_milestone.id
+
+
+def test_api_move_userstories_to_sprint_rejects_nonexistent_and_foreign_milestones_equally(client):
+    source_project, user = _create_project_with_admin(is_private=True)
+    source_milestone = f.MilestoneFactory.create(project=source_project, owner=user)
+    user_story = f.create_userstory(project=source_project, owner=user,
+                                    milestone=source_milestone, sprint_order=1)
+    task = f.create_task(project=source_project, owner=user, user_story=user_story,
+                         milestone=source_milestone, taskboard_order=1)
+
+    destination_project = f.create_project(is_private=True)
+    foreign_milestone = f.MilestoneFactory.create(project=destination_project)
+    nonexistent_milestone_id = (
+        Milestone.objects.order_by("-id").values_list("id", flat=True).first() or 0
+    ) + 1
+
+    url = reverse("milestones-move-userstories-to-sprint", kwargs={"pk": source_milestone.pk})
+    base_data = {
+        "project_id": source_project.id,
+        "bulk_stories": [{"us_id": user_story.id, "order": 1}],
+    }
+    client.login(user)
+
+    foreign_response = client.json.post(
+        url, json.dumps({**base_data, "milestone_id": foreign_milestone.id})
+    )
+    nonexistent_response = client.json.post(
+        url, json.dumps({**base_data, "milestone_id": nonexistent_milestone_id})
+    )
+
+    assert foreign_response.status_code == 400, foreign_response.data
+    assert nonexistent_response.status_code == 400, nonexistent_response.data
+    assert "milestone_id" in foreign_response.data
+    assert foreign_response.data == nonexistent_response.data
+
+    user_story.refresh_from_db()
+    task.refresh_from_db()
+    assert user_story.milestone_id == source_milestone.id
+    assert task.milestone_id == source_milestone.id
+
+
+def test_api_move_userstories_to_sprint_rejects_user_stories_from_another_project(client):
+    source_project, user = _create_project_with_admin(is_private=True)
+    source_milestone = f.MilestoneFactory.create(project=source_project, owner=user)
+
+    other_project = f.create_project(is_private=True)
+    other_user_story = f.create_userstory(project=other_project)
+    original_milestone_id = other_user_story.milestone_id
+
+    url = reverse("milestones-move-userstories-to-sprint", kwargs={"pk": source_milestone.pk})
+    data = {
+        "project_id": source_project.id,
+        "milestone_id": source_milestone.id,
+        "bulk_stories": [{"us_id": other_user_story.id, "order": 1}],
+    }
+    client.login(user)
+
+    response = client.json.post(url, json.dumps(data))
+
+    assert response.status_code == 400, response.data
+    assert "bulk_stories" in response.data
+
+    other_user_story.refresh_from_db()
+    assert other_user_story.milestone_id == original_milestone_id
