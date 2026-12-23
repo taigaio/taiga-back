@@ -24,7 +24,7 @@ chown -R taiga:taiga /taiga-back
 echo Starting Taiga API...
 exec gosu taiga gunicorn taiga.wsgi:application \
     --name taiga_api \
-    --bind 0.0.0.0:8000 \
+    --bind "${TAIGA_BACK_BIND:-0.0.0.0:8000}" \
     --workers 3 \
     --worker-tmp-dir /dev/shm \
     --log-level=info \
