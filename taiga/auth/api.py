@@ -21,9 +21,10 @@ from .authentication import AUTH_HEADER_TYPES
 from .permissions import AuthPermission
 from .services import private_register_for_new_user
 from .services import public_register
+from .services import resend_registration_email
 from .services import make_auth_response_data
 from .services import get_auth_plugins
-from .throttling import LoginFailRateThrottle, RegisterSuccessRateThrottle
+from .throttling import LoginFailRateThrottle, RegisterSuccessRateThrottle, ResendRegistrationRateThrottle
 
 
 def _validate_data(data:dict, *, cls):
@@ -51,11 +52,17 @@ parse_private_register_data = partial(_validate_data, cls=serializers.PrivateReg
 
 class AuthViewSet(viewsets.ViewSet):
     permission_classes = (AuthPermission,)
-    throttle_classes = (LoginFailRateThrottle, RegisterSuccessRateThrottle)
+    throttle_classes = (LoginFailRateThrottle, RegisterSuccessRateThrottle, ResendRegistrationRateThrottle)
 
     serializer_class = None
 
     www_authenticate_realm = 'api'
+
+    def handle_exception(self, exception):
+        result = super().handle_exception(exception)
+        if self.action == "resend_registration" and isinstance(exception, exc.Throttled) and exception.wait is not None:
+            result["Retry-After"] = str(exception.wait)
+        return result
 
     def get_authenticate_header(self, request):
         return '{0} realm="{1}"'.format(
@@ -122,6 +129,17 @@ class AuthViewSet(viewsets.ViewSet):
 
         data = make_auth_response_data(user)
         return response.Created(data)
+
+    # Resend registration verification email: /api/v1/auth/resend_registration
+    @list_route(methods=["POST"])
+    def resend_registration(self, request, **kwargs):
+        """Keep the response uniform except when the IP quota is exceeded."""
+        self.check_permissions(request, 'resend_registration', None)
+        if getattr(settings, "EMAIL_VERIFICATION_REQUIRED", False):
+            serializer = serializers.ResendRegistrationSerializer(data=request.DATA, many=False)
+            if serializer.is_valid():
+                resend_registration_email(**serializer.object)
+        return response.Accepted()
 
     # Register user: /api/v1/auth/register
     @list_route(methods=["POST"])

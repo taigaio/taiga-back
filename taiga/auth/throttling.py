@@ -5,6 +5,9 @@
 #
 # Copyright (c) 2021-present Kaleidos INC
 
+from django.core.cache import cache
+from django.utils.crypto import salted_hmac
+
 from taiga.base import throttling
 
 
@@ -33,3 +36,39 @@ class RegisterSuccessRateThrottle(throttling.GlobalThrottlingMixin, throttling.T
             self.history.insert(0, self.now)
             self.cache.set(self.key, self.history, self.duration)
 
+
+class ResendRegistrationRateThrottle(throttling.GlobalThrottlingMixin, throttling.ThrottleByActionMixin,
+                                     throttling.SimpleRateThrottle):
+    scope = "resend-registration"
+    throttled_actions = ["resend_registration"]
+
+    def get_rate(self):
+        return self.THROTTLE_RATES.get(self.scope, "30/hour")
+
+
+def consume_resend_email_quota(email):
+    """Count admitted attempts under the user lock, without changing the public response."""
+    scope = "resend-registration-email"
+    ident = salted_hmac(scope, email.strip().lower(), algorithm="sha256").hexdigest()
+    throttle = throttling.CommonThrottle()
+    if scope in throttle.THROTTLE_RATES:
+        rates = throttle.get_rates(scope)
+    else:
+        # Older deployments may replace the entire rate table. Explicit None still disables limits.
+        rates = [throttle.parse_rate("1/minute"), throttle.parse_rate("5/hour")]
+
+    counters = []
+    for rate, limit, duration in rates:
+        key = f"{scope}:{ident}:{rate}"
+        if cache.get(key, 0) >= limit:
+            return False
+        counters.append((key, duration))
+
+    for key, duration in counters:
+        if not cache.add(key, 1, timeout=duration):
+            try:
+                cache.incr(key)
+            except ValueError:
+                # The window expired between add and incr.
+                cache.add(key, 1, timeout=duration)
+    return True

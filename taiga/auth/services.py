@@ -6,8 +6,10 @@
 # Copyright (c) 2021-present Kaleidos INC
 #
 
-from typing import Callable
+import logging
 import uuid
+from functools import partial
+from typing import Callable
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
@@ -20,13 +22,21 @@ from taiga.base import exceptions as exc
 from taiga.base.mails import mail_builder
 from taiga.users.models import User
 from taiga.users.serializers import UserAdminSerializer
-from taiga.users.services import get_and_validate_user
+from taiga.users.services import (
+    get_and_validate_user,
+    issue_email_verification_token,
+)
 from taiga.projects.services.invitations import get_membership_by_token
 
 from .exceptions import AuthenticationFailed, InvalidToken, TokenError
 from .settings import api_settings
 from .tokens import RefreshToken, CancelToken, UntypedToken
 from .signals import user_registered as user_registered_signal
+from .tasks import send_verification_email
+from .throttling import consume_resend_email_quota
+
+
+logger = logging.getLogger(__name__)
 
 
 #####################
@@ -112,6 +122,36 @@ def verify_token(token: str):
 #####################
 ## REGISTER SERVICES
 #####################
+
+def _send_verification_email(user_id, email_token, email):
+    try:
+        if settings.CELERY_ENABLED:
+            send_verification_email.delay(user_id, email_token, email)
+        else:
+            send_verification_email(user_id, email_token, email)
+    except Exception:
+        logger.exception("Failed to send registration verification email")
+
+
+@tx.atomic
+def resend_registration_email(email: str):
+    """Serialize with confirmation and schedule delivery only after the new token commits."""
+    candidates = User.objects.select_for_update().filter(email__iexact=email)
+    try:
+        user = candidates.get()
+    except User.DoesNotExist:
+        return
+    except User.MultipleObjectsReturned:
+        # As in login, legacy accounts differing only by case require an exact match.
+        user = candidates.filter(email=email).first()
+
+    if user is None or user.verified_email or (user.new_email and user.new_email != user.email):
+        return
+    if not consume_resend_email_quota(user.email):
+        return
+    token = issue_email_verification_token(user)
+    tx.on_commit(partial(_send_verification_email, user.id, token, user.email))
+
 
 def send_register_email(user) -> bool:
     """
