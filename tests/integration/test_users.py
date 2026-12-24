@@ -749,6 +749,29 @@ def test_current_email_link_validates_regardless_of_verification_option(client, 
     assert user.email_token is None
 
 
+def test_current_email_link_confirms_with_pending_session_when_policy_enabled(client, settings):
+    settings.EMAIL_VERIFICATION_REQUIRED = True
+    user = f.UserFactory.create(
+        email="current@email.com",
+        new_email="current@email.com",
+        email_token="current-email-token",
+        verified_email=False,
+    )
+    client.login(user)
+    url = reverse('users-change-email')
+
+    response = client.post(
+        url,
+        json.dumps({"email_token": user.email_token}),
+        content_type="application/json",
+    )
+
+    assert response.status_code == 204
+    user.refresh_from_db()
+    assert user.verified_email is True
+    assert user.email_token is None
+
+
 @pytest.mark.parametrize("option_state", ["absent", False, True])
 def test_change_email_link_validates_regardless_of_verification_option(client, monkeypatch, option_state):
     if option_state == "absent":
@@ -1779,3 +1802,61 @@ def test_users_by_username_throttling_api(client):
     assert response.status_code == 429
     settings.REST_FRAMEWORK["DEFAULT_THROTTLE_RATES"]["user-detail"] = None
     default_cache.clear()
+
+
+def test_password_recovery_does_not_issue_token_for_unverified_when_policy_enabled(client, settings):
+    settings.EMAIL_VERIFICATION_REQUIRED = True
+    mail.outbox = []
+    user = f.UserFactory.create(verified_email=False, token=None, token_expires_at=None)
+
+    response = client.post(
+        reverse("users-password-recovery"),
+        json.dumps({"username": user.username}),
+        content_type="application/json",
+    )
+
+    assert response.status_code == 200
+    user.refresh_from_db()
+    assert user.token is None
+    assert user.token_expires_at is None
+    assert mail.outbox == []
+
+
+def test_change_password_from_recovery_blocks_unverified_when_policy_enabled(client, settings):
+    settings.EMAIL_VERIFICATION_REQUIRED = True
+    user = f.UserFactory.create(
+        verified_email=False,
+        token="recovery-token",
+        token_expires_at=timezone.now() + settings.PASSWORD_RECOVERY_TOKEN_LIFETIME,
+    )
+    user.set_password("current-password")
+    user.save()
+
+    response = client.post(
+        reverse("users-change-password-from-recovery"),
+        json.dumps({"token": "recovery-token", "password": "new-password"}),
+        content_type="application/json",
+    )
+
+    assert response.status_code == 403
+    assert response.data["code"] == "email_verification_required"
+    user.refresh_from_db()
+    assert user.check_password("current-password")
+    assert user.token == "recovery-token"
+
+
+def test_change_password_blocks_pending_session_when_policy_enabled(client, settings):
+    settings.EMAIL_VERIFICATION_REQUIRED = True
+    user = f.UserFactory.create(verified_email=False)
+    client.login(user)
+
+    response = client.post(
+        reverse("users-change-password"),
+        json.dumps({"current_password": user.username, "password": "new-password"}),
+        content_type="application/json",
+    )
+
+    assert response.status_code == 403
+    assert response.data["code"] == "email_verification_required"
+    user.refresh_from_db()
+    assert user.check_password(user.username)

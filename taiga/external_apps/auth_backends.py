@@ -7,6 +7,7 @@
 
 import re
 
+from taiga.auth.verification import check_email_verification
 from taiga.base.api.authentication import BaseAuthentication
 
 from . import services
@@ -24,6 +25,8 @@ class Token(BaseAuthentication):
 
         token = token_rx_match.group(1)
         user = services.get_user_for_application_token(token)
+
+        check_email_verification(user, request)
 
         return (user, token)
 

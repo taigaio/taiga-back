@@ -18,6 +18,7 @@ from django.utils import timezone
 from taiga.auth.exceptions import TokenError
 from taiga.auth.tokens import CancelToken
 from taiga.auth.settings import PASSWORD_MAX_LENGTH, api_settings as auth_settings
+from taiga.auth.verification import check_email_verification, email_verification_required
 from taiga.base import exceptions as exc
 from taiga.base import filters
 from taiga.base import response
@@ -46,6 +47,7 @@ from .throttling import ChangeEmailRateThrottle, UserDetailRateThrottle, UserUpd
 
 class UsersViewSet(ModelCrudViewSet):
     permission_classes = (permissions.UserPermission,)
+    email_verification_exempt_actions = ("change_email", "password_recovery", "change_password_from_recovery")
     admin_serializer_class = serializers.UserAdminSerializer
     serializer_class = serializers.UserSerializer
     admin_validator_class = validators.UserAdminValidator
@@ -175,6 +177,9 @@ class UsersViewSet(ModelCrudViewSet):
             # Do not reveal whether the account exists
             return response.Ok({"detail": success_message})
 
+        if email_verification_required(user):
+            return response.Ok({"detail": success_message})
+
         user.token = str(uuid.uuid4())
         user.token_expires_at = timezone.now() + settings.PASSWORD_RECOVERY_TOKEN_LIFETIME
         user.save(update_fields=["token", "token_expires_at"])
@@ -203,6 +208,8 @@ class UsersViewSet(ModelCrudViewSet):
 
         if user.token_expires_at is None or timezone.now() >= user.token_expires_at:
             raise exc.WrongArguments(_("Token is invalid"))
+
+        check_email_verification(user)
 
         user.set_password(validator.data["password"])
         user.token = None

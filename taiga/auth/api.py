@@ -7,6 +7,8 @@
 
 from functools import partial
 
+from django.contrib.auth import get_user_model
+from django.db import transaction
 from django.utils.translation import gettext as _
 from django.conf import settings
 
@@ -25,6 +27,7 @@ from .services import resend_registration_email
 from .services import make_auth_response_data
 from .services import get_auth_plugins
 from .throttling import LoginFailRateThrottle, RegisterSuccessRateThrottle, ResendRegistrationRateThrottle
+from .verification import check_email_verification
 
 
 def _validate_data(data:dict, *, cls):
@@ -53,6 +56,7 @@ parse_private_register_data = partial(_validate_data, cls=serializers.PrivateReg
 class AuthViewSet(viewsets.ViewSet):
     permission_classes = (AuthPermission,)
     throttle_classes = (LoginFailRateThrottle, RegisterSuccessRateThrottle, ResendRegistrationRateThrottle)
+    email_verification_exempt_actions = ("create", "refresh", "verify", "register", "resend_registration")
 
     serializer_class = None
 
@@ -81,7 +85,11 @@ class AuthViewSet(viewsets.ViewSet):
             # Default login process
             data = get_token(request.DATA)
         elif login_type in auth_plugins:
-            data = auth_plugins[login_type]['login_func'](request)
+            with transaction.atomic():
+                data = auth_plugins[login_type]['login_func'](request)
+                user = get_user_model().objects.filter(pk=data.get("id")).first()
+                if user is not None:
+                    check_email_verification(user)
         else:
             raise exc.BadRequest(_("invalid login type"))
 
@@ -109,6 +117,12 @@ class AuthViewSet(viewsets.ViewSet):
         data = verify_token(request.DATA)
         return response.Ok(data)
 
+    def _register_response(self, user):
+        if getattr(settings, "EMAIL_VERIFICATION_REQUIRED", False):
+            return response.Created({"status": "email_verification_required"})
+
+        data = make_auth_response_data(user)
+        return response.Created(data)
 
     def _public_register(self, request):
         if not settings.PUBLIC_REGISTER_ENABLED:
@@ -120,15 +134,13 @@ class AuthViewSet(viewsets.ViewSet):
         except exc.IntegrityError as e:
             raise exc.BadRequest(e.detail)
 
-        data = make_auth_response_data(user)
-        return response.Created(data)
+        return self._register_response(user)
 
     def _private_register(self, request):
         data = parse_private_register_data(request.DATA)
         user = private_register_for_new_user(**data)
 
-        data = make_auth_response_data(user)
-        return response.Created(data)
+        return self._register_response(user)
 
     # Resend registration verification email: /api/v1/auth/resend_registration
     @list_route(methods=["POST"])

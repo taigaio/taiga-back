@@ -34,6 +34,7 @@ from .tokens import RefreshToken, CancelToken, UntypedToken
 from .signals import user_registered as user_registered_signal
 from .tasks import send_verification_email
 from .throttling import consume_resend_email_quota
+from .verification import check_email_verification
 
 
 logger = logging.getLogger(__name__)
@@ -61,6 +62,7 @@ def get_auth_plugins():
 #####################
 
 def make_auth_response_data(user):
+    check_email_verification(user)
     serializer = UserAdminSerializer(user)
     data = dict(serializer.data)
 
@@ -84,7 +86,6 @@ def login(username: str, password: str):
             'invalid_credentials',
         )
 
-    # Generate data
     return make_auth_response_data(user)
 
 
@@ -93,6 +94,14 @@ def refresh_token(refresh_token: str):
         refresh = RefreshToken(refresh_token)
     except TokenError:
         raise InvalidToken()
+
+    user_id = refresh.get(api_settings.USER_ID_CLAIM)
+    if user_id is not None and getattr(settings, "EMAIL_VERIFICATION_REQUIRED", False):
+        user = get_user_model().objects.filter(
+            **{api_settings.USER_ID_FIELD: user_id}
+        ).first()
+        if user is not None:
+            check_email_verification(user)
 
     data = {'auth_token': str(refresh.access_token)}
 

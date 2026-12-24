@@ -9,6 +9,7 @@ import datetime
 import json
 import threading
 import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
@@ -18,12 +19,14 @@ from django.core.cache import cache
 from django.core import mail
 from django.db import close_old_connections, connection
 from django.test import Client
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
 
 from taiga.auth import services as auth_services
 from taiga.auth.tasks import send_verification_email as send_verification_task
 from taiga.base.api.throttling import SimpleRateThrottle
+from taiga.users.models import AuthData, User
 
 from .. import factories
 
@@ -112,6 +115,8 @@ def test_response_200_in_public_registration(client, settings):
     assert response.data["username"] == "mmcfly"
     assert response.data["email"] == "mmcfly@bttf.com"
     assert response.data["full_name"] == "martin seamus mcfly"
+    assert response.data["auth_token"]
+    assert response.data["refresh"]
     assert len(mail.outbox) == 1
     assert mail.outbox[0].subject == "You've been Taigatized!"
 
@@ -1217,6 +1222,526 @@ def test_resend_registration_ip_quota_returns_429_before_account_lookup(
     assert user.email_token in mail.outbox[0].body
 
 
+#################
+# email verification policy
+#################
+
+@pytest.mark.parametrize("option_state", ["absent", False, True])
+@pytest.mark.parametrize("public_enabled", [False, True])
+def test_email_verification_option_is_independent_from_public_registration(
+    client, settings, monkeypatch, option_state, public_enabled, register_form
+):
+    if option_state == "absent":
+        monkeypatch.delattr(settings, "EMAIL_VERIFICATION_REQUIRED", raising=False)
+    else:
+        monkeypatch.setattr(settings, "EMAIL_VERIFICATION_REQUIRED", option_state, raising=False)
+    monkeypatch.setattr(settings, "PUBLIC_REGISTER_ENABLED", public_enabled, raising=False)
+    mail.outbox = []
+
+    response = client.post(reverse("auth-register"), register_form)
+
+    if not public_enabled:
+        assert response.status_code == 400
+    elif option_state is True:
+        assert response.status_code == 201
+        assert response.data == {"status": "email_verification_required"}
+        assert "auth_token" not in response.data
+        assert "refresh" not in response.data
+    else:
+        assert response.status_code == 201
+        assert response.data["auth_token"]
+        assert response.data["refresh"]
+
+
+def test_public_registration_pending_sends_one_email(client, settings, register_form):
+    settings.PUBLIC_REGISTER_ENABLED = True
+    settings.EMAIL_VERIFICATION_REQUIRED = True
+    mail.outbox = []
+
+    response = client.post(reverse("auth-register"), register_form)
+
+    assert response.status_code == 201
+    assert response.data == {"status": "email_verification_required"}
+    assert "sessionid" not in response.cookies
+    user = User.objects.get(username=register_form["username"])
+    assert user.verified_email is False
+    assert user.new_email == register_form["email"]
+    uuid.UUID(user.email_token)
+    assert len(mail.outbox) == 1
+    message = mail.outbox[0]
+    assert message.to == [register_form["email"]]
+    assert message.subject == "You've been Taigatized!"
+    assert f"/verify-email/{user.email_token}" in message.body
+    assert len(message.alternatives) == 1
+    assert f"/verify-email/{user.email_token}" in message.alternatives[0][0]
+
+
+def test_private_registration_pending_consumes_single_use_invitation(client, settings, register_form):
+    settings.PUBLIC_REGISTER_ENABLED = False
+    settings.EMAIL_VERIFICATION_REQUIRED = True
+    mail.outbox = []
+    membership = factories.MembershipFactory(user=None)
+    invitation_token = membership.token
+    form = dict(register_form, type="private", token=invitation_token)
+
+    response = client.post(reverse("auth-register"), form)
+
+    assert response.status_code == 201
+    assert response.data == {"status": "email_verification_required"}
+    assert "sessionid" not in response.cookies
+    user = User.objects.get(username=form["username"])
+    assert user.verified_email is False
+    assert user.new_email == form["email"]
+    uuid.UUID(user.email_token)
+    membership.refresh_from_db()
+    assert membership.user_id == user.id
+    assert membership.token is None
+    assert membership.token_expires_at is None
+    assert len(mail.outbox) == 1
+    assert mail.outbox[0].to == [form["email"]]
+    assert f"/verify-email/{user.email_token}" in mail.outbox[0].body
+
+    retry_form = dict(form, username="username2", email="user2@email.com")
+    retry = client.post(reverse("auth-register"), retry_form)
+    assert retry.status_code == 404
+    assert not User.objects.filter(username="username2").exists()
+    assert len(mail.outbox) == 1
+
+
+def test_registration_rolls_back_on_email_error(client, settings, register_form):
+    settings.PUBLIC_REGISTER_ENABLED = True
+    settings.EMAIL_VERIFICATION_REQUIRED = True
+
+    with patch.object(auth_services, "send_register_email", side_effect=RuntimeError("SMTP down")):
+        with pytest.raises(RuntimeError, match="SMTP down"):
+            client.post(reverse("auth-register"), register_form)
+
+    assert not User.objects.filter(username=register_form["username"]).exists()
+
+
+def test_private_registration_preserves_invitation_on_email_error(client, settings, register_form):
+    settings.EMAIL_VERIFICATION_REQUIRED = True
+    membership = factories.MembershipFactory(user=None)
+    form = dict(register_form, type="private", token=membership.token)
+
+    with patch.object(auth_services, "send_register_email", side_effect=RuntimeError("SMTP down")):
+        with pytest.raises(RuntimeError, match="SMTP down"):
+            client.post(reverse("auth-register"), form)
+
+    membership.refresh_from_db()
+    assert membership.user_id is None
+    assert membership.token == form["token"]
+    assert not User.objects.filter(username=form["username"]).exists()
+
+
+@pytest.mark.usefixtures("resend_email_limits")
+def test_new_account_email_verification_flow(client, settings, post_resend, register_form):
+    settings.PUBLIC_REGISTER_ENABLED = True
+    settings.EMAIL_VERIFICATION_REQUIRED = True
+    mail.outbox = []
+    response = client.post(reverse("auth-register"), register_form)
+    assert response.status_code == 201
+    assert response.data == {"status": "email_verification_required"}
+    user = User.objects.get(username=register_form["username"])
+    first_token = user.email_token
+    uuid.UUID(first_token)
+
+    login = client.post(reverse("auth-list"), {
+        "type": "normal",
+        "username": user.username,
+        "password": register_form["password"],
+    })
+    assert login.status_code == 403
+    assert login.data["code"] == "email_verification_required"
+    assert "auth_token" not in login.data
+
+    resend = post_resend(user.email)
+    assert resend.status_code == 202
+    user.refresh_from_db()
+    token = user.email_token
+    assert token != first_token
+    uuid.UUID(token)
+    assert len(mail.outbox) == 2
+    assert mail.outbox[-1].to == [user.email]
+    assert f"/verify-email/{token}" in mail.outbox[-1].body
+
+    throttled = post_resend(user.email)
+    assert throttled.status_code == 202
+    user.refresh_from_db()
+    assert user.email_token == token
+    assert len(mail.outbox) == 2
+
+    confirm = client.post(
+        reverse("users-change-email"),
+        json.dumps({"email_token": token}),
+        content_type="application/json",
+    )
+    assert confirm.status_code == 204
+    user.refresh_from_db()
+    assert user.verified_email is True
+    assert user.email_token is None
+
+    login = client.post(reverse("auth-list"), {
+        "type": "normal",
+        "username": user.username,
+        "password": register_form["password"],
+    })
+    assert login.status_code == 200
+    assert login.data["auth_token"]
+    assert login.data["refresh"]
+
+
+def test_old_unverified_account_email_verification_flow(client, settings, post_resend):
+    settings.EMAIL_VERIFICATION_REQUIRED = True
+    mail.outbox = []
+    user = factories.UserFactory.create(
+        email="old@email.com",
+        verified_email=False,
+        email_token=None,
+        new_email=None,
+    )
+
+    login = client.post(reverse("auth-list"), {
+        "type": "normal",
+        "username": user.username,
+        "password": user.username,
+    })
+    assert login.status_code == 403
+    assert login.data["code"] == "email_verification_required"
+    assert "auth_token" not in login.data
+
+    resend = post_resend("OLD@email.com")
+    assert resend.status_code == 202
+    user.refresh_from_db()
+    token = user.email_token
+    uuid.UUID(token)
+    assert user.new_email == user.email
+    assert len(mail.outbox) == 1
+    assert mail.outbox[0].to == [user.email]
+    assert f"/verify-email/{token}" in mail.outbox[0].body
+
+    confirm = client.post(
+        reverse("users-change-email"),
+        json.dumps({"email_token": token}),
+        content_type="application/json",
+    )
+    assert confirm.status_code == 204
+    user.refresh_from_db()
+    assert user.verified_email is True
+    assert user.email_token is None
+
+    login = client.post(reverse("auth-list"), {
+        "type": "normal",
+        "username": user.username,
+        "password": user.username,
+    })
+    assert login.status_code == 200
+    assert login.data["auth_token"]
+    assert login.data["refresh"]
+
+
+@pytest.mark.parametrize("verification_data", [None, "verification-token"])
+def test_login_rejects_unverified_user_when_policy_enabled(
+    client, settings, verification_data
+):
+    settings.EMAIL_VERIFICATION_REQUIRED = True
+    user = factories.UserFactory.create(
+        verified_email=False,
+        email_token=verification_data,
+        new_email="user@email.com" if verification_data else None,
+    )
+
+    response = client.post(reverse("auth-list"), {
+        "type": "normal",
+        "username": user.username,
+        "password": user.username,
+    })
+
+    assert response.status_code == 403
+    assert response.data["code"] == "email_verification_required"
+    assert "auth_token" not in response.data
+    assert "refresh" not in response.data
+
+
+def test_login_wrong_password_for_unverified_returns_normal_error(client, settings):
+    settings.EMAIL_VERIFICATION_REQUIRED = True
+    user = factories.UserFactory.create(verified_email=False)
+
+    response = client.post(reverse("auth-list"), {
+        "type": "normal",
+        "username": user.username,
+        "password": "wrong-password",
+    })
+
+    assert response.status_code == 401
+    assert response.data["code"] == "invalid_credentials"
+
+
+def test_login_verified_user_when_policy_enabled(client, settings):
+    settings.EMAIL_VERIFICATION_REQUIRED = True
+    user = factories.UserFactory.create(verified_email=True)
+
+    response = client.post(reverse("auth-list"), {
+        "type": "normal",
+        "username": user.username,
+        "password": user.username,
+    })
+
+    assert response.status_code == 200
+    assert response.data["auth_token"]
+    assert response.data["refresh"]
+
+
+@pytest.mark.parametrize("option_state", ["absent", False])
+def test_login_unverified_allowed_when_policy_disabled(
+    client, settings, monkeypatch, option_state
+):
+    if option_state == "absent":
+        monkeypatch.delattr(settings, "EMAIL_VERIFICATION_REQUIRED", raising=False)
+    else:
+        monkeypatch.setattr(settings, "EMAIL_VERIFICATION_REQUIRED", False, raising=False)
+    user = factories.UserFactory.create(verified_email=False)
+
+    response = client.post(reverse("auth-list"), {
+        "type": "normal",
+        "username": user.username,
+        "password": user.username,
+    })
+
+    assert response.status_code == 200
+    assert response.data["auth_token"]
+    assert response.data["refresh"]
+
+
+def test_refresh_skips_user_query_when_verification_disabled(settings):
+    settings.EMAIL_VERIFICATION_REQUIRED = False
+    user = factories.UserFactory.create(verified_email=False)
+    refresh = auth_services.make_auth_response_data(user)["refresh"]
+
+    with CaptureQueriesContext(connection) as queries:
+        result = auth_services.refresh_token(refresh)
+
+    assert result["auth_token"]
+    assert not any(User._meta.db_table in query["sql"] for query in queries)
+
+
+def test_refresh_rejects_unverified_user_when_policy_enabled(client, settings):
+    settings.EMAIL_VERIFICATION_REQUIRED = False
+    user = factories.UserFactory.create(verified_email=False)
+    login = client.post(reverse("auth-list"), {
+        "type": "normal",
+        "username": user.username,
+        "password": user.username,
+    })
+    assert login.status_code == 200
+
+    settings.EMAIL_VERIFICATION_REQUIRED = True
+    response = client.post(reverse("auth-refresh"), {"refresh": login.data["refresh"]})
+
+    assert response.status_code == 403
+    assert response.data["code"] == "email_verification_required"
+    assert "auth_token" not in response.data
+
+
+def test_open_session_is_blocked_after_enabling_policy(client, settings):
+    settings.EMAIL_VERIFICATION_REQUIRED = False
+    user = factories.UserFactory.create(verified_email=False)
+    client.login(user)
+    assert client.get(reverse("users-me")).status_code == 200
+
+    settings.EMAIL_VERIFICATION_REQUIRED = True
+    response = client.get(reverse("users-me"))
+
+    assert response.status_code == 403
+    assert response.data["code"] == "email_verification_required"
+
+
+def test_open_jwt_session_is_blocked_after_enabling_policy(client, settings):
+    settings.EMAIL_VERIFICATION_REQUIRED = False
+    user = factories.UserFactory.create(verified_email=False)
+    login = client.post(reverse("auth-list"), {
+        "type": "normal",
+        "username": user.username,
+        "password": user.username,
+    })
+    assert login.status_code == 200
+
+    settings.EMAIL_VERIFICATION_REQUIRED = True
+    response = client.get(
+        reverse("users-me"),
+        HTTP_AUTHORIZATION="Bearer {}".format(login.data["auth_token"]),
+    )
+
+    assert response.status_code == 403
+    assert response.data["code"] == "email_verification_required"
+
+
+def test_public_resend_works_with_pending_session_when_policy_enabled(client, settings, post_resend):
+    mail.outbox = []
+    settings.EMAIL_VERIFICATION_REQUIRED = True
+    user = factories.UserFactory.create(
+        email="current@email.com",
+        new_email="current@email.com",
+        email_token="previous-token",
+        verified_email=False,
+    )
+    client.login(user)
+
+    response = post_resend(user.email)
+
+    assert response.status_code == 202
+    user.refresh_from_db()
+    assert user.email_token != "previous-token"
+    assert len(mail.outbox) == 1
+
+
+@pytest.mark.parametrize("emit_credentials", [False, True])
+def test_plugin_login_rejects_pending_account_and_rolls_back_binding(
+    client, settings, monkeypatch, emit_credentials
+):
+    settings.EMAIL_VERIFICATION_REQUIRED = True
+    user = factories.UserFactory.create(
+        email="pending@email.com",
+        verified_email=False,
+        email_token=None,
+    )
+    membership = factories.MembershipFactory(user=None)
+    invitation_token = membership.token
+
+    def login_func(request):
+        AuthData.objects.create(user=user, key="github", value="12345", extra={})
+        if emit_credentials:
+            return auth_services.make_auth_response_data(user)
+        return {"id": user.id}
+
+    monkeypatch.setitem(auth_services.auth_plugins, "test_provider", {"login_func": login_func})
+    response = client.post(reverse("auth-list"), {
+        "type": "test_provider",
+        "invitation_token": invitation_token,
+    })
+
+    assert response.status_code == 403
+    assert response.data["code"] == "email_verification_required"
+    assert not AuthData.objects.filter(user=user, key="github").exists()
+    membership.refresh_from_db()
+    assert membership.user is None
+    assert membership.token == invitation_token
+
+
+def test_valid_plugin_login_creates_external_account_and_accepts_invitation(
+    client, settings, monkeypatch
+):
+    settings.EMAIL_VERIFICATION_REQUIRED = True
+    membership = factories.MembershipFactory(user=None)
+    invitation_token = membership.token
+    created = {}
+
+    def login_func(request):
+        user = factories.UserFactory.create(
+            username="external_user",
+            email="external@email.com",
+            full_name="External User",
+        )
+        AuthData.objects.create(user=user, key="github", value="98765", extra={})
+        created["user"] = user
+        return auth_services.make_auth_response_data(user)
+
+    monkeypatch.setitem(auth_services.auth_plugins, "test_provider", {"login_func": login_func})
+    response = client.post(reverse("auth-list"), {
+        "type": "test_provider",
+        "invitation_token": invitation_token,
+    })
+
+    assert response.status_code == 200
+    assert response.data["auth_token"]
+    assert response.data["refresh"]
+    assert AuthData.objects.filter(user=created["user"], key="github").exists()
+    membership.refresh_from_db()
+    assert membership.user == created["user"]
+    assert membership.token is None
+
+
+def test_policy_toggle_blocks_allows_and_reblocks_without_changing_account(client, settings):
+    user = factories.UserFactory.create(
+        verified_email=False,
+        email_token="pending-token",
+        new_email="pending@email.com",
+        is_active=True,
+    )
+    credentials = {
+        "type": "normal",
+        "username": user.username,
+        "password": user.username,
+    }
+    state = (user.verified_email, user.is_active, user.email_token, user.new_email)
+
+    settings.EMAIL_VERIFICATION_REQUIRED = True
+    blocked = client.post(reverse("auth-list"), credentials)
+    assert blocked.status_code == 403
+    assert blocked.data["code"] == "email_verification_required"
+    assert "auth_token" not in blocked.data
+    user.refresh_from_db()
+    assert (user.verified_email, user.is_active, user.email_token, user.new_email) == state
+
+    settings.EMAIL_VERIFICATION_REQUIRED = False
+    allowed = client.post(reverse("auth-list"), credentials)
+    assert allowed.status_code == 200
+    assert allowed.data["auth_token"]
+    assert allowed.data["refresh"]
+    me = client.get(
+        reverse("users-me"),
+        HTTP_AUTHORIZATION="Bearer {}".format(allowed.data["auth_token"]),
+    )
+    assert me.status_code == 200
+    user.refresh_from_db()
+    assert (user.verified_email, user.is_active, user.email_token, user.new_email) == state
+
+    settings.EMAIL_VERIFICATION_REQUIRED = True
+    reblocked = client.post(reverse("auth-list"), credentials)
+    assert reblocked.status_code == 403
+    assert reblocked.data["code"] == "email_verification_required"
+    assert "auth_token" not in reblocked.data
+    assert "refresh" not in reblocked.data
+    me = client.get(
+        reverse("users-me"),
+        HTTP_AUTHORIZATION="Bearer {}".format(allowed.data["auth_token"]),
+    )
+    assert me.status_code == 403
+    assert me.data["code"] == "email_verification_required"
+    refreshed = client.post(
+        reverse("auth-refresh"),
+        {"refresh": allowed.data["refresh"]},
+    )
+    assert refreshed.status_code == 403
+    assert refreshed.data["code"] == "email_verification_required"
+    assert "auth_token" not in refreshed.data
+    user.refresh_from_db()
+    assert (user.verified_email, user.is_active, user.email_token, user.new_email) == state
+
+
+@pytest.mark.parametrize("policy_enabled", [False, True])
+def test_suspension_remains_in_effect_with_email_policy(client, settings, policy_enabled):
+    settings.EMAIL_VERIFICATION_REQUIRED = policy_enabled
+    user = factories.UserFactory.create(
+        verified_email=True,
+        is_active=False,
+    )
+
+    response = client.post(reverse("auth-list"), {
+        "type": "normal",
+        "username": user.username,
+        "password": user.username,
+    })
+
+    assert response.status_code == 401
+    assert response.data["code"] == "invalid_credentials"
+    assert "auth_token" not in response.data
+    assert "refresh" not in response.data
+    user.refresh_from_db()
+    assert user.verified_email is True
+    assert user.is_active is False
+
+
 @pytest.mark.parametrize('payload', [[], None, 'user@example.com', 42])
 def test_resend_ignores_non_object_json(client, settings, payload):
     settings.EMAIL_VERIFICATION_REQUIRED = True
@@ -1300,3 +1825,17 @@ def test_resend_minute_limit_survives_hour_rollover(settings, controlled_clock, 
     user.refresh_from_db()
     assert user.email_token == token
     assert len(mail.outbox) == 2
+
+
+def test_application_token_is_blocked_after_enabling_policy(client, settings):
+    user = factories.UserFactory.create(verified_email=False)
+    token = factories.ApplicationTokenFactory(user=user, token='application-token')
+    headers = {'HTTP_AUTHORIZATION': 'Application ' + token.token}
+    settings.EMAIL_VERIFICATION_REQUIRED = False
+    assert client.get(reverse('users-me'), **headers).status_code == 200
+
+    settings.EMAIL_VERIFICATION_REQUIRED = True
+    result = client.get(reverse('users-me'), **headers)
+
+    assert result.status_code == 403
+    assert result.data['code'] == 'email_verification_required'
