@@ -12,11 +12,13 @@ from django.utils.translation import gettext as _
 from django.core.validators import validate_email
 from django.core.exceptions import ValidationError
 from django.conf import settings
+from django.db import transaction
 from django.utils import timezone
 
 from taiga.auth.exceptions import TokenError
 from taiga.auth.tokens import CancelToken
 from taiga.auth.settings import PASSWORD_MAX_LENGTH, api_settings as auth_settings
+from taiga.auth.verification import check_email_verification, email_verification_required
 from taiga.base import exceptions as exc
 from taiga.base import filters
 from taiga.base import response
@@ -41,16 +43,17 @@ from . import services
 from . import utils as user_utils
 from .signals import user_cancel_account as user_cancel_account_signal
 from .signals import user_change_email as user_change_email_signal
-from .throttling import UserDetailRateThrottle, UserUpdateRateThrottle
+from .throttling import ChangeEmailRateThrottle, UserDetailRateThrottle, UserUpdateRateThrottle
 
 class UsersViewSet(ModelCrudViewSet):
     permission_classes = (permissions.UserPermission,)
+    email_verification_exempt_actions = ("change_email", "password_recovery", "change_password_from_recovery")
     admin_serializer_class = serializers.UserAdminSerializer
     serializer_class = serializers.UserSerializer
     admin_validator_class = validators.UserAdminValidator
     validator_class = validators.UserValidator
     filter_backends = (MembersFilterBackend,)
-    throttle_classes = (UserDetailRateThrottle, UserUpdateRateThrottle)
+    throttle_classes = (UserDetailRateThrottle, UserUpdateRateThrottle, ChangeEmailRateThrottle)
     model = models.User
 
     def get_serializer_class(self):
@@ -174,6 +177,9 @@ class UsersViewSet(ModelCrudViewSet):
             # Do not reveal whether the account exists
             return response.Ok({"detail": success_message})
 
+        if email_verification_required(user):
+            return response.Ok({"detail": success_message})
+
         user.token = str(uuid.uuid4())
         user.token_expires_at = timezone.now() + settings.PASSWORD_RECOVERY_TOKEN_LIFETIME
         user.save(update_fields=["token", "token_expires_at"])
@@ -202,6 +208,8 @@ class UsersViewSet(ModelCrudViewSet):
 
         if user.token_expires_at is None or timezone.now() >= user.token_expires_at:
             raise exc.WrongArguments(_("Token is invalid"))
+
+        check_email_verification(user)
 
         user.set_password(validator.data["password"])
         user.token = None
@@ -279,38 +287,58 @@ class UsersViewSet(ModelCrudViewSet):
     @list_route(methods=["POST"])
     def change_email(self, request, pk=None):
         """
-        Verify the email change to current logged user.
+        Confirm the user's current email or a pending email change using the
+        token sent by email. The endpoint is public, consumes the token
+        atomically, and GET requests have no effects.
         """
         validator = validators.ChangeEmailValidator(data=request.DATA, many=False)
         if not validator.is_valid():
             return response.BadRequest(validator.errors)
 
+        token = validator.data["email_token"]
+        old_email = None
+        new_email = None
+        changed_email = False
+
         try:
-            user = models.User.objects.get(email_token=validator.data["email_token"])
+            with transaction.atomic():
+                user = models.User.objects.select_for_update().get(email_token=token)
+
+                self.check_permissions(request, "change_email", user)
+
+                if user.new_email == user.email:
+                    if not services.is_valid_email_verification_token(user, token):
+                        raise exc.WrongArguments(_("Invalid, are you sure the token is correct and you "
+                                                   "didn't use it before?"))
+
+                    user.verified_email = True
+                    user.new_email = None
+                    user.email_token = None
+                    user.save(update_fields=["verified_email", "new_email", "email_token"])
+                else:
+                    changed_email = True
+                    old_email = user.email
+                    new_email = user.new_email
+
+                    user.email = new_email
+                    user.new_email = None
+                    user.email_token = None
+                    user.token = None
+                    user.verified_email = True
+                    user.save(update_fields=["email", "new_email", "email_token", "token", "verified_email"])
         except models.User.DoesNotExist:
             raise exc.WrongArguments(_("Invalid, are you sure the token is correct and you "
                                        "didn't use it before?"))
 
-        self.check_permissions(request, "change_email", user)
+        if changed_email:
+            user_change_email_signal.send(sender=user.__class__,
+                                          user=user,
+                                          old_email=old_email,
+                                          new_email=new_email)
 
-        old_email = user.email
-        new_email = user.new_email
-
-        user.email = new_email
-        user.new_email = None
-        user.email_token = None
-        user.token = None
-        user.verified_email = True
-        user.save(update_fields=["email", "new_email", "email_token", "token", "verified_email"])
-
-        user_change_email_signal.send(sender=user.__class__,
-                                      user=user,
-                                      old_email=old_email,
-                                      new_email=new_email)
-
-        # If the user changes their email, the application will ask again if they
-        # want to subscribe to the Taiga newsletter.
-        user.storage_entries.filter(key="dont_ask_premise_newsletter").delete()
+            # If the user changes their email, the application will ask again if they
+            # want to subscribe to the Taiga newsletter.
+            user.storage_entries.filter(key="dont_ask_premise_newsletter").delete()
 
         return response.NoContent()
 

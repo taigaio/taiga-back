@@ -7,6 +7,9 @@
 
 import pytest
 import datetime
+import threading
+import uuid
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 from tempfile import NamedTemporaryFile
 
@@ -14,6 +17,8 @@ from django.conf import settings
 from django.contrib.contenttypes.models import ContentType
 from django.core import mail
 from django.urls import reverse
+from django.db import close_old_connections
+from django.test import Client
 from django.core.files import File
 from django.core.cache import cache as default_cache
 from django.utils import timezone
@@ -25,6 +30,7 @@ from taiga.base.utils import json
 from taiga.base.utils.thumbnails import get_thumbnail_url
 from taiga.base.utils.dicts import into_namedtuple
 from taiga.users import models
+from taiga.users.signals import user_change_email
 from taiga.users.serializers import LikedObjectSerializer, VotedObjectSerializer
 from taiga.auth.tokens import AccessToken, CancelToken
 from taiga.permissions.choices import MEMBERS_PERMISSIONS, ANON_PERMISSIONS
@@ -531,6 +537,367 @@ def test_validate_requested_email_change_for_anonymous_user_and_reset_onpremise_
     assert user.new_email is None
     assert user.email == "new@email.com"
     assert user.storage_entries.count() == 0
+
+
+def test_confirm_current_email_without_session(client):
+    user = f.UserFactory.create(
+        email="current@email.com",
+        new_email="current@email.com",
+        email_token="current-email-token",
+        verified_email=False,
+        is_active=False,
+        token="recovery-token",
+    )
+    url = reverse('users-change-email')
+
+    response = client.post(url, json.dumps({"email_token": "current-email-token"}), content_type="application/json")
+
+    assert response.status_code == 204
+    assert "_auth_user_id" not in client.session
+    user.refresh_from_db()
+    assert user.verified_email is True
+    assert user.new_email is None
+    assert user.email_token is None
+    assert user.email == "current@email.com"
+    assert user.token == "recovery-token"
+    assert user.is_active is False
+
+
+def test_current_email_token_is_single_use(client):
+    user = f.UserFactory.create(
+        email="current@email.com",
+        new_email="current@email.com",
+        email_token="current-email-token",
+        verified_email=False,
+    )
+    url = reverse('users-change-email')
+
+    client.post(url, json.dumps({"email_token": "current-email-token"}), content_type="application/json")
+    response = client.post(url, json.dumps({"email_token": "current-email-token"}), content_type="application/json")
+
+    assert response.status_code == 400
+    user.refresh_from_db()
+    assert user.email_token is None
+    assert user.verified_email is True
+
+
+def test_replaced_current_email_token_is_rejected(client):
+    user = f.UserFactory.create(
+        email="current@email.com",
+        new_email="current@email.com",
+        email_token="new-token",
+        verified_email=False,
+    )
+    url = reverse('users-change-email')
+
+    response = client.post(url, json.dumps({"email_token": "old-token"}), content_type="application/json")
+
+    assert response.status_code == 400
+    user.refresh_from_db()
+    assert user.verified_email is False
+    assert user.email_token == "new-token"
+
+
+def test_token_for_another_email_is_rejected(client):
+    user = f.UserFactory.create(
+        email="current@email.com",
+        new_email="current@email.com",
+        email_token="current-email-token",
+        verified_email=False,
+    )
+    url = reverse('users-change-email')
+
+    response = client.post(url, json.dumps({"email_token": "another-email-token"}), content_type="application/json")
+
+    assert response.status_code == 400
+    user.refresh_from_db()
+    assert user.verified_email is False
+    assert user.email_token == "current-email-token"
+
+
+@pytest.mark.django_db(transaction=True)
+def test_current_email_token_is_consumed_atomically():
+    user = f.UserFactory.create(
+        email="current@email.com",
+        new_email="current@email.com",
+        email_token="current-email-token",
+        verified_email=False,
+    )
+    url = reverse('users-change-email')
+    payload = json.dumps({"email_token": "current-email-token"})
+    barrier = threading.Barrier(2)
+
+    def submit():
+        close_old_connections()
+        try:
+            client = Client()
+            barrier.wait(timeout=5)
+            return client.post(url, payload, content_type="application/json").status_code
+        finally:
+            close_old_connections()
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        results = list(executor.map(lambda _: submit(), range(2)))
+
+    assert sorted(results) == [204, 400]
+    user.refresh_from_db()
+    assert user.verified_email is True
+    assert user.email_token is None
+
+
+def test_change_email_is_limited_by_ip(client, settings):
+    settings.REST_FRAMEWORK["DEFAULT_THROTTLE_RATES"]["change-email"] = "1/minute"
+    default_cache.clear()
+    first_user = f.UserFactory.create(
+        email="first@email.com",
+        new_email="first@email.com",
+        email_token="first-token",
+        verified_email=False,
+    )
+    second_user = f.UserFactory.create(
+        email="second@email.com",
+        new_email="second@email.com",
+        email_token="second-token",
+        verified_email=False,
+    )
+    url = reverse('users-change-email')
+
+    try:
+        first_response = client.post(url, json.dumps({"email_token": "first-token"}), content_type="application/json")
+        second_response = client.post(url, json.dumps({"email_token": "second-token"}), content_type="application/json")
+    finally:
+        settings.REST_FRAMEWORK["DEFAULT_THROTTLE_RATES"]["change-email"] = None
+        default_cache.clear()
+
+    assert first_response.status_code == 204
+    assert second_response.status_code == 429
+    first_user.refresh_from_db()
+    second_user.refresh_from_db()
+    assert first_user.verified_email is True
+    assert second_user.verified_email is False
+    assert second_user.email_token == "second-token"
+
+
+def test_get_change_email_has_no_effects(client):
+    user = f.UserFactory.create(
+        email="current@email.com",
+        new_email="current@email.com",
+        email_token="current-email-token",
+        verified_email=False,
+    )
+    url = reverse('users-change-email')
+
+    response = client.get(url, {"email_token": "current-email-token"}, content_type="application/json")
+
+    assert response.status_code == 405
+    user.refresh_from_db()
+    assert user.verified_email is False
+    assert user.new_email == "current@email.com"
+    assert user.email_token == "current-email-token"
+
+
+@pytest.mark.parametrize("legacy_token", ["legacy-token", str(uuid.uuid4())])
+def test_legacy_registration_link_confirms_current_email(client, legacy_token):
+    user = f.UserFactory.create(
+        email="current@email.com",
+        new_email="current@email.com",
+        email_token=legacy_token,
+        verified_email=False,
+        is_active=False,
+        token="recovery-token",
+    )
+    user.storage_entries.create(key="dont_ask_premise_newsletter", value=True)
+    url = reverse('users-change-email')
+
+    response = client.post(url, json.dumps({"email_token": legacy_token}), content_type="application/json")
+
+    assert response.status_code == 204
+    assert "_auth_user_id" not in client.session
+    user.refresh_from_db()
+    assert user.verified_email is True
+    assert user.new_email is None
+    assert user.email_token is None
+    assert user.email == "current@email.com"
+    assert user.token == "recovery-token"
+    assert user.is_active is False
+    assert user.storage_entries.count() == 1
+
+
+@pytest.mark.parametrize("option_state", ["absent", False, True])
+def test_current_email_link_validates_regardless_of_verification_option(client, monkeypatch, option_state):
+    if option_state == "absent":
+        monkeypatch.delattr(settings, "EMAIL_VERIFICATION_REQUIRED", raising=False)
+    else:
+        monkeypatch.setattr(settings, "EMAIL_VERIFICATION_REQUIRED", option_state, raising=False)
+    user = f.UserFactory.create(
+        email="current@email.com",
+        new_email="current@email.com",
+        email_token=str(uuid.uuid4()),
+        verified_email=False,
+    )
+    url = reverse('users-change-email')
+
+    response = client.post(
+        url,
+        json.dumps({"email_token": user.email_token}),
+        content_type="application/json",
+    )
+
+    assert response.status_code == 204
+    user.refresh_from_db()
+    assert user.verified_email is True
+    assert user.email_token is None
+
+
+def test_current_email_link_confirms_with_pending_session_when_policy_enabled(client, settings):
+    settings.EMAIL_VERIFICATION_REQUIRED = True
+    user = f.UserFactory.create(
+        email="current@email.com",
+        new_email="current@email.com",
+        email_token="current-email-token",
+        verified_email=False,
+    )
+    client.login(user)
+    url = reverse('users-change-email')
+
+    response = client.post(
+        url,
+        json.dumps({"email_token": user.email_token}),
+        content_type="application/json",
+    )
+
+    assert response.status_code == 204
+    user.refresh_from_db()
+    assert user.verified_email is True
+    assert user.email_token is None
+
+
+@pytest.mark.parametrize("option_state", ["absent", False, True])
+def test_change_email_link_validates_regardless_of_verification_option(client, monkeypatch, option_state):
+    if option_state == "absent":
+        monkeypatch.delattr(settings, "EMAIL_VERIFICATION_REQUIRED", raising=False)
+    else:
+        monkeypatch.setattr(settings, "EMAIL_VERIFICATION_REQUIRED", option_state, raising=False)
+    user = f.UserFactory.create(
+        email="old@email.com",
+        new_email="new@email.com",
+        email_token="change-email-token",
+        verified_email=True,
+    )
+    url = reverse('users-change-email')
+
+    response = client.post(url, json.dumps({"email_token": "change-email-token"}), content_type="application/json")
+
+    assert response.status_code == 204
+    user.refresh_from_db()
+    assert user.email == "new@email.com"
+    assert user.new_email is None
+    assert user.email_token is None
+
+
+def test_change_email_keeps_suspended_user_inactive_and_emits_signal(client):
+    user = f.UserFactory.create(
+        email="old@email.com",
+        new_email="new@email.com",
+        email_token="change-email-token",
+        is_active=False,
+    )
+    received = []
+
+    def handler(sender, **kwargs):
+        received.append(kwargs)
+
+    user_change_email.connect(handler, weak=False)
+    try:
+        response = client.post(
+            reverse('users-change-email'),
+            json.dumps({"email_token": "change-email-token"}),
+            content_type="application/json",
+        )
+    finally:
+        user_change_email.disconnect(handler)
+
+    assert response.status_code == 204
+    assert len(received) == 1
+    assert received[0]["user"].pk == user.pk
+    assert received[0]["old_email"] == "old@email.com"
+    assert received[0]["new_email"] == "new@email.com"
+    user.refresh_from_db()
+    assert user.email == "new@email.com"
+    assert user.is_active is False
+
+
+def test_send_verification_email_requires_session(client):
+    mail.outbox = []
+    user = f.UserFactory.create(
+        email="current@email.com",
+        new_email="current@email.com",
+        email_token="current-email-token",
+        verified_email=False,
+    )
+    url = reverse('users-send-verification-email')
+
+    response = client.post(url, content_type="application/json")
+
+    assert response.status_code == 401
+    user.refresh_from_db()
+    assert user.email_token == "current-email-token"
+    assert len(mail.outbox) == 0
+
+
+def test_send_verification_email_resends_current_token_without_rotating_it(client):
+    mail.outbox = []
+    token = str(uuid.uuid4())
+    user = f.UserFactory.create(
+        email="current@email.com",
+        new_email="current@email.com",
+        email_token=token,
+        verified_email=False,
+        is_active=True,
+    )
+    url = reverse('users-send-verification-email')
+
+    client.login(user)
+    response = client.post(url, content_type="application/json")
+
+    assert response.status_code == 200
+    assert response.data == {"detail": "Mail sended successful!"}
+    user.refresh_from_db()
+    assert user.email_token == token
+    assert token not in json.dumps(response.data)
+    assert user.verified_email is False
+    assert user.is_active is True
+    assert len(mail.outbox) == 1
+    assert token in mail.outbox[0].body
+
+    confirm_response = client.post(
+        reverse('users-change-email'),
+        json.dumps({"email_token": token}),
+        content_type="application/json",
+    )
+    assert confirm_response.status_code == 204
+    user.refresh_from_db()
+    assert user.verified_email is True
+
+
+def test_send_verification_email_rejects_verified_user(client):
+    mail.outbox = []
+    user = f.UserFactory.create(
+        email="current@email.com",
+        new_email="current@email.com",
+        email_token="current-email-token",
+        verified_email=True,
+    )
+    url = reverse('users-send-verification-email')
+
+    client.login(user)
+    response = client.post(url, content_type="application/json")
+
+    assert response.status_code == 400
+    user.refresh_from_db()
+    assert user.email_token == "current-email-token"
+    assert len(mail.outbox) == 0
+
 
 ##############################
 ## Delete user
@@ -1435,3 +1802,61 @@ def test_users_by_username_throttling_api(client):
     assert response.status_code == 429
     settings.REST_FRAMEWORK["DEFAULT_THROTTLE_RATES"]["user-detail"] = None
     default_cache.clear()
+
+
+def test_password_recovery_does_not_issue_token_for_unverified_when_policy_enabled(client, settings):
+    settings.EMAIL_VERIFICATION_REQUIRED = True
+    mail.outbox = []
+    user = f.UserFactory.create(verified_email=False, token=None, token_expires_at=None)
+
+    response = client.post(
+        reverse("users-password-recovery"),
+        json.dumps({"username": user.username}),
+        content_type="application/json",
+    )
+
+    assert response.status_code == 200
+    user.refresh_from_db()
+    assert user.token is None
+    assert user.token_expires_at is None
+    assert mail.outbox == []
+
+
+def test_change_password_from_recovery_blocks_unverified_when_policy_enabled(client, settings):
+    settings.EMAIL_VERIFICATION_REQUIRED = True
+    user = f.UserFactory.create(
+        verified_email=False,
+        token="recovery-token",
+        token_expires_at=timezone.now() + settings.PASSWORD_RECOVERY_TOKEN_LIFETIME,
+    )
+    user.set_password("current-password")
+    user.save()
+
+    response = client.post(
+        reverse("users-change-password-from-recovery"),
+        json.dumps({"token": "recovery-token", "password": "new-password"}),
+        content_type="application/json",
+    )
+
+    assert response.status_code == 403
+    assert response.data["code"] == "email_verification_required"
+    user.refresh_from_db()
+    assert user.check_password("current-password")
+    assert user.token == "recovery-token"
+
+
+def test_change_password_blocks_pending_session_when_policy_enabled(client, settings):
+    settings.EMAIL_VERIFICATION_REQUIRED = True
+    user = f.UserFactory.create(verified_email=False)
+    client.login(user)
+
+    response = client.post(
+        reverse("users-change-password"),
+        json.dumps({"current_password": user.username, "password": "new-password"}),
+        content_type="application/json",
+    )
+
+    assert response.status_code == 403
+    assert response.data["code"] == "email_verification_required"
+    user.refresh_from_db()
+    assert user.check_password(user.username)

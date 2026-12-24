@@ -70,6 +70,18 @@ class TokenVerifySerializer(serializers.Serializer):
 
 
 
+class ResendRegistrationSerializer(serializers.Serializer):
+    # Existing users may predate the current registration domain restrictions.
+    email = serializers.CharField(max_length=255)
+
+    def validate_email(self, attrs, source):
+        email = self.init_data[source]
+        if not isinstance(email, str) or not email.strip() or "\x00" in email:
+            raise ValidationError(_("Invalid email"))
+        attrs[source] = email.strip()
+        return attrs
+
+
 class BaseRegisterSerializer(serializers.Serializer):
     full_name = serializers.CharField(max_length=36)
     email = serializers.EmailField(max_length=255)
