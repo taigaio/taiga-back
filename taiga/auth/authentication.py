@@ -35,6 +35,7 @@ from taiga.base.api import HTTP_HEADER_ENCODING, authentication
 
 from .exceptions import AuthenticationFailed, InvalidToken, TokenError
 from .settings import api_settings
+from .verification import check_email_verification
 
 AUTH_HEADER_TYPES = api_settings.AUTH_HEADER_TYPES
 
@@ -68,8 +69,9 @@ class JWTAuthentication(authentication.BaseAuthentication):
             return None
 
         validated_token = self.get_validated_token(raw_token)
-
-        return self.get_user(validated_token), validated_token
+        user = self.get_user(validated_token)
+        check_email_verification(user, request)
+        return user, validated_token
 
     def authenticate_header(self, request):
         return '{0} realm="{1}"'.format(

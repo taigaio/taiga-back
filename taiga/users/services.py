@@ -10,6 +10,7 @@ This model contains a domain logic for users application.
 """
 from io import StringIO
 import csv
+import hmac
 import os
 import uuid
 import zipfile
@@ -47,6 +48,24 @@ def get_user_by_username_or_email(username_or_email):
 
     user = qs[0]
     return user
+
+
+def issue_email_verification_token(user) -> str:
+    """Issue and store a UUID verification token for the user's current email."""
+    if user.new_email and user.new_email != user.email:
+        raise ValueError("Cannot overwrite a pending email change")
+
+    user.email_token = str(uuid.uuid4())
+    user.new_email = user.email
+    user.save(update_fields=["email_token", "new_email"])
+    return user.email_token
+
+
+def is_valid_email_verification_token(user, token: str) -> bool:
+    """Check whether ``token`` confirms the user's current email."""
+    if not token or not user.email_token:
+        return False
+    return hmac.compare_digest(user.email_token, token) and user.new_email == user.email
 
 
 def get_and_validate_user(*, username: str, password: str) -> bool:

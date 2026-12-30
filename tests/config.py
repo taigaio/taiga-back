@@ -34,8 +34,11 @@ REST_FRAMEWORK["DEFAULT_THROTTLE_RATES"] = {
     "create-memberships": None,
     "login-fail": None,
     "register-success": None,
+    "resend-registration": None,
+    "resend-registration-email": None,
     "user-detail": None,
     "user-update": None,
+    "change-email": None,
 }
 
 

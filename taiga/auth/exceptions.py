@@ -64,6 +64,12 @@ class AuthenticationFailed(DetailDictMixin, exceptions.AuthenticationFailed):
     default_code = 'authentication_failed'
 
 
+class EmailVerificationRequired(DetailDictMixin, exceptions.APIException):
+    status_code = status.HTTP_403_FORBIDDEN
+    default_detail = _('Email verification required')
+    default_code = 'email_verification_required'
+
+
 class InvalidToken(AuthenticationFailed):
     status_code = status.HTTP_401_UNAUTHORIZED
     default_detail = _('Token is invalid or expired')

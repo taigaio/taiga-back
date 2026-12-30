@@ -127,6 +127,7 @@ CELERY_TASK_DEFAULT_ROUTING_KEY = 'task.default'
 ##  REGISTRATION
 #########################################
 PUBLIC_REGISTER_ENABLED = os.getenv('PUBLIC_REGISTER_ENABLED', 'False') == 'True'
+EMAIL_VERIFICATION_REQUIRED = os.getenv('EMAIL_VERIFICATION_REQUIRED', 'False') == 'True'
 
 
 #########################################

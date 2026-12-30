@@ -95,3 +95,45 @@ def test_auth_action_register(client, settings):
 
     result = client.post(url, register_data, content_type="application/json")
     assert result.status_code == 201, result.json()
+
+
+def test_auth_create_and_refresh_reject_unverified_when_policy_enabled(client, settings):
+    settings.EMAIL_VERIFICATION_REQUIRED = False
+    user = f.UserFactory.create(verified_email=False)
+    login_data = json.dumps({
+        "type": "normal",
+        "username": user.username,
+        "password": user.username,
+    })
+    login = client.post(reverse('auth-list'), login_data, content_type="application/json")
+    assert login.status_code == 200
+    refresh_token = login.data["refresh"]
+
+    settings.EMAIL_VERIFICATION_REQUIRED = True
+    login = client.post(reverse('auth-list'), login_data, content_type="application/json")
+    assert login.status_code == 403
+    assert login.data["code"] == "email_verification_required"
+    assert "auth_token" not in login.data
+
+    refresh_data = json.dumps({"refresh": refresh_token})
+    refreshed = client.post(reverse('auth-refresh'), refresh_data, content_type="application/json")
+    assert refreshed.status_code == 403
+    assert refreshed.data["code"] == "email_verification_required"
+    assert "auth_token" not in refreshed.data
+
+
+def test_auth_verified_user_can_login_and_refresh_with_policy_enabled(client, settings):
+    settings.EMAIL_VERIFICATION_REQUIRED = True
+    user = f.UserFactory.create(verified_email=True)
+    login_data = json.dumps({
+        "type": "normal",
+        "username": user.username,
+        "password": user.username,
+    })
+    login = client.post(reverse('auth-list'), login_data, content_type="application/json")
+    assert login.status_code == 200
+
+    refresh_data = json.dumps({"refresh": login.data["refresh"]})
+    refreshed = client.post(reverse('auth-refresh'), refresh_data, content_type="application/json")
+    assert refreshed.status_code == 200
+    assert refreshed.data["auth_token"]

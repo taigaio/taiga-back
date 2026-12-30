@@ -37,6 +37,7 @@ from taiga.base.api.authentication import BaseAuthentication
 
 from .exceptions import TokenBackendError
 from .utils import format_lazy
+from .verification import check_email_verification
 
 
 class Session(BaseAuthentication):
@@ -55,6 +56,8 @@ class Session(BaseAuthentication):
 
         if not user or not user.is_active:
             return None
+
+        check_email_verification(user, request)
 
         return (user, None)
 

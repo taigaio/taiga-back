@@ -128,6 +128,8 @@ ENABLE_TELEMETRY = True
 
 PUBLIC_REGISTER_ENABLED = False
 
+EMAIL_VERIFICATION_REQUIRED = False
+
 #########################################
 ## THROTTLING
 #########################################
@@ -142,8 +144,11 @@ PUBLIC_REGISTER_ENABLED = False
 #    "create-memberships": None,
 #    "login-fail": None,
 #    "register-success": None,
+#    "resend-registration": "30/hour",
+#    "resend-registration-email": ["1/minute", "5/hour"],
 #    "user-detail": None,
 #    "user-update": None,
+#    "change-email": "30/hour",
 #}
 
 # This list should contain:

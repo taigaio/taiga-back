@@ -494,8 +494,11 @@ REST_FRAMEWORK = {
         "create-memberships": None,
         "login-fail": None,
         "register-success": None,
+        "resend-registration": "30/hour",
+        "resend-registration-email": ["1/minute", "5/hour"],
         "user-detail": None,
         "user-update": None,
+        "change-email": "30/hour",
     },
     "DEFAULT_THROTTLE_WHITELIST": [],
     "FILTER_BACKEND": "taiga.base.filters.FilterBackend",
@@ -521,6 +524,7 @@ DEFAULT_PROJECT_TEMPLATE = "scrum"
 # Setting DEFAULT_PROJECT_SLUG_PREFIX to false removes the username from project slug
 DEFAULT_PROJECT_SLUG_PREFIX = True
 PUBLIC_REGISTER_ENABLED = False
+EMAIL_VERIFICATION_REQUIRED = False
 # None or [] values in USER_EMAIL_ALLOWED_DOMAINS means allow any domain
 USER_EMAIL_ALLOWED_DOMAINS = None
 

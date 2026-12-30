@@ -16,3 +16,11 @@ class UserDetailRateThrottle(throttling.GlobalThrottlingMixin, throttling.Thrott
 class UserUpdateRateThrottle(throttling.ThrottleByActionMixin, throttling.UserRateThrottle):
     scope = "user-update"
     throttled_actions = ["update", "partial_update"]
+
+
+class ChangeEmailRateThrottle(throttling.GlobalThrottlingMixin, throttling.ThrottleByActionMixin, throttling.SimpleRateThrottle):
+    scope = "change-email"
+    throttled_actions = ["change_email"]
+
+    def get_rate(self):
+        return self.THROTTLE_RATES.get(self.scope, "30/hour")

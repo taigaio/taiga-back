@@ -302,6 +302,39 @@ def test_user_action_change_email(client, data):
     assert results == [204, 204, 204]
 
 
+def test_user_me_blocks_unverified_session_when_policy_enabled(client, settings):
+    settings.EMAIL_VERIFICATION_REQUIRED = True
+    user = f.UserFactory.create(verified_email=False)
+    client.login(user)
+
+    response = client.get(reverse('users-me'))
+
+    assert response.status_code == 403
+    assert response.data["code"] == "email_verification_required"
+
+
+def test_user_action_change_email_remains_public_for_pending_session(client, settings):
+    settings.EMAIL_VERIFICATION_REQUIRED = True
+    user = f.UserFactory.create(
+        email="old@email.com",
+        new_email="new@email.com",
+        email_token="test-token",
+        verified_email=False,
+    )
+    client.login(user)
+
+    response = client.post(
+        reverse('users-change-email'),
+        json.dumps({"email_token": "test-token"}),
+        content_type="application/json",
+    )
+
+    assert response.status_code == 204
+    user.refresh_from_db()
+    assert user.email == "new@email.com"
+    assert user.email_token is None
+
+
 def test_user_list_watched(client, data):
     url = reverse('users-watched', kwargs={"pk": data.registered_user.pk})
     users = [
