@@ -6,6 +6,7 @@
 # Copyright (c) 2021-present Kaleidos INC
 
 import secrets
+import sys
 import warnings
 
 
@@ -64,3 +65,61 @@ def resolve_secret_key(secret_key, debug):
         "every process. Absent, blank and example values are not accepted "
         "in production."
     )
+
+
+# Build-time management commands that run before a runtime secret
+# exists (for example in the Docker image build) and do not serve
+# requests or sign anything. They are exempt from the check below.
+BUILD_TIME_COMMANDS = frozenset({"collectstatic", "compilemessages"})
+
+
+def ensure_secret_key_resolved():
+    """
+    Resolve the effective ``SECRET_KEY`` in place, exactly once.
+
+    This must run after the settings module has finished loading (so
+    ``settings/config.py`` overrides are final) but before anything
+    reads ``SECRET_KEY`` at import time. It is therefore called from
+    the earliest startup points -- app config creation, the Celery
+    worker module and the auth settings module -- rather than from
+    ``AppConfig.ready()``, which runs after models and other modules
+    may already have captured the value.
+
+    The raw value is read from the wrapped settings object, not via
+    ``settings.SECRET_KEY``: Django's ``LazySettings`` raises
+    ``ImproperlyConfigured`` for an absent or empty ``SECRET_KEY``, so
+    a plain ``getattr`` there can never observe the value that needs
+    resolving, in development or production.
+
+    Safe to call repeatedly: the resolved value is stored back, so
+    later calls (and later import-time consumers in the same process)
+    see the same value, including the development fallback.
+    """
+    if len(sys.argv) > 1 and sys.argv[1] in BUILD_TIME_COMMANDS:
+        return None
+
+    from django.conf import settings
+    from django.core.exceptions import ImproperlyConfigured
+
+    # Reading DEBUG loads the settings module in full, applying every
+    # override, without touching SECRET_KEY.
+    debug = settings.DEBUG
+    wrapped = settings._wrapped
+    raw = settings.__dict__.get(
+        "SECRET_KEY", getattr(wrapped, "SECRET_KEY", None)
+    )
+
+    try:
+        resolved = resolve_secret_key(raw, debug)
+    except ValueError as exc:
+        raise ImproperlyConfigured(str(exc)) from exc
+
+    if resolved != raw:
+        # Store on the wrapped object as well as on LazySettings:
+        # LazySettings.__setattr__ only sets an instance attribute,
+        # so without this a later call would read the old raw value
+        # from the wrapped object and resolve again.
+        wrapped.SECRET_KEY = resolved
+        settings.SECRET_KEY = resolved
+
+    return resolved

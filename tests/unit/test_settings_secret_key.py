@@ -5,6 +5,7 @@
 #
 # Copyright (c) 2021-present Kaleidos INC
 
+import json
 import os
 import subprocess
 import sys
@@ -118,3 +119,173 @@ def test_separate_development_processes_get_different_fallbacks():
     assert second.returncode == 0, second.stderr
     assert len(first.stdout.strip()) >= 40
     assert first.stdout.strip() != second.stdout.strip()
+
+
+# --- Real Django startup tests -------------------------------------------
+#
+# The helper tests above are not enough on their own: Django's
+# LazySettings refuses an absent or empty SECRET_KEY, and some modules
+# read SECRET_KEY at import time, before AppConfig.ready() runs. These
+# tests therefore start real Django processes (web setup, worker-style
+# import and collectstatic) with a settings module layered the way
+# settings/config.py is: settings.common first, then overrides.
+
+_STARTUP_CODE = """
+import django
+import json
+
+django.setup()
+
+from django.conf import settings
+from taiga.auth.settings import DEFAULTS
+
+print(json.dumps({
+    "secret": settings.SECRET_KEY,
+    "signing": DEFAULTS["SIGNING_KEY"],
+}))
+"""
+
+_WORKER_CODE = """
+import json
+
+# A Celery worker imports this module before django.setup() runs.
+from taiga.celery import app
+
+import django
+
+django.setup()
+
+from django.conf import settings
+from taiga.auth.settings import DEFAULTS
+
+print(json.dumps({
+    "secret": settings.SECRET_KEY,
+    "signing": DEFAULTS["SIGNING_KEY"],
+    "telemetry": "send-telemetry-once-a-day" in app.conf.beat_schedule,
+}))
+"""
+
+
+def _run_django_process(tmp_path, debug, code=_STARTUP_CODE, argv=None,
+                        secret_key="__absent__", env_key=None):
+    lines = [
+        "from settings.common import *  # noqa",
+        f"DEBUG = {debug!r}",
+        "INSTALLED_APPS = ["
+        "'django.contrib.contenttypes', "
+        "'django.contrib.auth', "
+        "'django.contrib.staticfiles', "
+        "'taiga.base'"
+        "]",
+        "ENABLE_TELEMETRY = True",
+        "LOGGING_CONFIG = None",
+        "AUTH_USER_MODEL = 'auth.User'",
+        f"STATIC_ROOT = {str(tmp_path / 'static')!r}",
+        "DATABASES = {'default': {"
+        "'ENGINE': 'django.db.backends.sqlite3', 'NAME': ':memory:'}}",
+    ]
+    if secret_key != "__absent__":
+        lines.append(f"SECRET_KEY = {secret_key!r}")
+    (tmp_path / "startup_settings.py").write_text("\n".join(lines) + "\n")
+
+    env = dict(os.environ)
+    env.pop("TAIGA_SECRET_KEY", None)
+    if env_key is not None:
+        env["TAIGA_SECRET_KEY"] = env_key
+    env["DJANGO_SETTINGS_MODULE"] = "startup_settings"
+    env["PYTHONPATH"] = os.pathsep.join([str(tmp_path), str(REPO_ROOT)])
+
+    return subprocess.run(
+        argv or [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        env=env,
+        cwd=str(REPO_ROOT),
+    )
+
+
+def _stdout_json(result):
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout.strip().splitlines()[-1])
+
+
+
+@pytest.mark.parametrize("secret_key", [None, "", "   ", "changeme"])
+def test_development_startup_resolves_missing_or_empty(tmp_path, secret_key):
+    result = _run_django_process(tmp_path, debug=True, secret_key=secret_key)
+    payload = _stdout_json(result)
+    assert len(payload["secret"]) >= 40
+    assert payload["secret"] != secret_key
+    # The import-time consumer must see the same resolved value.
+    assert payload["signing"] == payload["secret"]
+    assert "development fallback" in result.stderr
+
+
+def test_development_worker_import_resolves_before_consumers(tmp_path):
+    result = _run_django_process(
+        tmp_path, debug=True, code=_WORKER_CODE, secret_key=""
+    )
+    payload = _stdout_json(result)
+    assert len(payload["secret"]) >= 40
+    assert payload["signing"] == payload["secret"]
+    assert payload["telemetry"] is True
+
+
+@pytest.mark.parametrize("secret_key", ["__absent__", "", "changeme"])
+def test_production_startup_rejects_missing_or_empty(tmp_path, secret_key):
+    result = _run_django_process(tmp_path, debug=False, secret_key=secret_key)
+    assert result.returncode != 0
+    assert "stable production SECRET_KEY" in result.stderr
+
+
+def test_production_worker_import_rejects_missing(tmp_path):
+    result = _run_django_process(tmp_path, debug=False, code=_WORKER_CODE)
+    assert result.returncode != 0
+    assert "stable production SECRET_KEY" in result.stderr
+
+
+def test_production_startup_preserves_environment_value(tmp_path):
+    result = _run_django_process(
+        tmp_path, debug=False, env_key=VALID_ENV_KEY
+    )
+    payload = _stdout_json(result)
+    assert payload["secret"] == VALID_ENV_KEY
+    assert payload["signing"] == VALID_ENV_KEY
+
+
+def test_production_startup_explicit_value_overrides_environment(tmp_path):
+    result = _run_django_process(
+        tmp_path,
+        debug=False,
+        secret_key=VALID_EXPLICIT_KEY,
+        env_key=VALID_ENV_KEY,
+    )
+    payload = _stdout_json(result)
+    assert payload["secret"] == VALID_EXPLICIT_KEY
+    assert payload["signing"] == VALID_EXPLICIT_KEY
+
+
+def test_production_startup_rejects_example_overriding_environment(tmp_path):
+    result = _run_django_process(
+        tmp_path, debug=False, secret_key="changeme", env_key=VALID_ENV_KEY
+    )
+    assert result.returncode != 0
+    assert "stable production SECRET_KEY" in result.stderr
+
+
+def test_collectstatic_runs_without_a_runtime_secret(tmp_path):
+    # Build-time command: it runs before a runtime secret exists and
+    # does not serve requests, so production rejection must not apply.
+    result = _run_django_process(
+        tmp_path,
+        debug=False,
+        argv=[
+            sys.executable,
+            "-m",
+            "django",
+            "collectstatic",
+            "--no-input",
+            "--dry-run",
+        ],
+    )
+    assert result.returncode == 0, result.stderr

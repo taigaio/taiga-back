@@ -256,6 +256,14 @@ from taiga.base.api.settings import APISettings
 
 from .utils import format_lazy
 
+from settings.secret_key import ensure_secret_key_resolved
+
+# DEFAULTS below captures SECRET_KEY as SIGNING_KEY at import time.
+# Resolve the effective value first, after settings overrides are
+# final, so it cannot freeze an absent, blank or example value.
+# See settings/secret_key.py.
+ensure_secret_key_resolved()
+
 PASSWORD_MAX_LENGTH = 128
 
 USER_SETTINGS = getattr(settings, 'SIMPLE_JWT', None)

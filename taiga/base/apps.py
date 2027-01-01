@@ -12,42 +12,25 @@ class BaseAppConfig(AppConfig):
     name = "taiga.base"
     verbose_name = "Base App Config"
 
-    def ready(self):
-        self._resolve_secret_key()
+    def __init__(self, app_name, app_module):
+        super().__init__(app_name, app_module)
 
+        # Resolve the effective SECRET_KEY here, not in ready().
+        # populate() creates every app config before importing any
+        # models, and the settings module has finished loading by
+        # then, so this sees the final SECRET_KEY and DEBUG after
+        # every override in settings/config.py. ready() runs after
+        # models and other modules may already have read SECRET_KEY
+        # at import time, which would freeze the unresolved value.
+        # In production the secret must be stable and explicit; see
+        # settings/secret_key.py.
+        from settings.secret_key import ensure_secret_key_resolved
+
+        ensure_secret_key_resolved()
+
+    def ready(self):
         from .signals.thumbnails import connect_thumbnail_signals
         from .signals.cleanup_files import connect_cleanup_files_signals
 
         connect_thumbnail_signals()
         connect_cleanup_files_signals()
-
-    @staticmethod
-    def _resolve_secret_key():
-        # ready() runs after the settings module has finished loading, so
-        # this sees the effective SECRET_KEY and DEBUG after every
-        # override in settings/config.py, not just the value read from
-        # the environment in settings/common.py. In production the
-        # secret must be stable and explicit; see settings/secret_key.py.
-        import sys
-
-        # Build-time commands that run before a runtime secret exists
-        # (for example in the Docker image build) and do not serve
-        # requests or sign anything are exempt.
-        if len(sys.argv) > 1 and sys.argv[1] in (
-            "collectstatic",
-            "compilemessages",
-        ):
-            return
-
-        from django.conf import settings
-        from django.core.exceptions import ImproperlyConfigured
-
-        from settings.secret_key import resolve_secret_key
-
-        try:
-            settings.SECRET_KEY = resolve_secret_key(
-                getattr(settings, "SECRET_KEY", None),
-                getattr(settings, "DEBUG", False),
-            )
-        except ValueError as exc:
-            raise ImproperlyConfigured(str(exc)) from exc

@@ -14,6 +14,16 @@ from celery.schedules import crontab
 
 os.environ.setdefault("DJANGO_SETTINGS_MODULE", "settings.common")
 
+# A worker imports this module before django.setup() runs, and the
+# telemetry schedule below reads SECRET_KEY at import time. Resolve
+# the effective value first, after settings overrides are final, so
+# it cannot capture an absent, blank or example value (or, in
+# development, a different fallback from the web process in this
+# same process). See settings/secret_key.py.
+from settings.secret_key import ensure_secret_key_resolved
+
+ensure_secret_key_resolved()
+
 from django.conf import settings
 
 app = Celery('taiga')
