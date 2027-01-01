@@ -3,6 +3,13 @@ from .common import *  # noqa, pylint: disable=unused-wildcard-import
 
 DEBUG = True
 
+# Development only: if neither TAIGA_SECRET_KEY nor SECRET_KEY in
+# settings/config.py is set, a random secret is generated for each
+# process with a warning, so sessions and tokens stop working on
+# restart. Set TAIGA_SECRET_KEY for a stable development secret. This
+# fallback never applies in production (DEBUG = False), where a stable
+# explicit secret is required.
+
 TEMPLATES[0]["OPTIONS"]['context_processors'] += "django.template.context_processors.debug"
 
 ENABLE_TELEMETRY = False

@@ -246,7 +246,16 @@ DEFAULT_FILE_STORAGE = "taiga.base.storage.FileSystemStorage"
 
 FILE_UPLOAD_PERMISSIONS = 0o644
 
-SECRET_KEY = "aw3+t2r(8(0kkrhg8)gx6i96v5^kv%6cfep9wxfom0%7dy0m9e"
+# The production secret must be stable and explicit, and the same for
+# every process, so there is no shipped default here. This reads the
+# TAIGA_SECRET_KEY environment variable; a value set in
+# settings/config.py afterwards still overrides it. The effective value,
+# after all overrides, is resolved at startup before anything reads it
+# at import time (see settings/secret_key.py): in production an absent,
+# blank or example value is rejected rather than replaced with a
+# per-process random value, and only in development (DEBUG = True)
+# is there a documented per-process random fallback with a warning.
+SECRET_KEY = os.getenv("TAIGA_SECRET_KEY")
 
 TEMPLATES = [
     {

@@ -27,6 +27,10 @@ DATABASES = {
         'DISABLE_SERVER_SIDE_CURSORS': os.getenv('POSTGRES_DISABLE_SERVER_SIDE_CURSORS', 'False') == 'True',
     }
 }
+# Must be set in the runtime environment to a long random value that is
+# the same for every process. Startup rejects an absent, blank or
+# example value when DEBUG is False; the per-process random fallback is
+# development only.
 SECRET_KEY = os.getenv('TAIGA_SECRET_KEY')
 
 TAIGA_SITES_SCHEME = os.getenv('TAIGA_SITES_SCHEME')

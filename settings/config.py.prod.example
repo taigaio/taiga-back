@@ -24,7 +24,14 @@ DATABASES = {
     }
 }
 
-SECRET_KEY = "changeme"
+# The production secret must be stable and explicit, and the same for
+# every process. Set the TAIGA_SECRET_KEY environment variable
+# (recommended), or uncomment the next line and set it to a long random
+# value unique to your deployment. This example deliberately does not
+# assign a placeholder: doing so would override the environment with a
+# known value, and startup rejects absent, blank and example values in
+# production.
+# SECRET_KEY = "replace-with-a-long-random-value"
 
 TAIGA_SITES_SCHEME = "https"
 TAIGA_SITES_DOMAIN = "example.com"

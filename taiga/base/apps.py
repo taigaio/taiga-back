@@ -12,6 +12,22 @@ class BaseAppConfig(AppConfig):
     name = "taiga.base"
     verbose_name = "Base App Config"
 
+    def __init__(self, app_name, app_module):
+        super().__init__(app_name, app_module)
+
+        # Resolve the effective SECRET_KEY here, not in ready().
+        # populate() creates every app config before importing any
+        # models, and the settings module has finished loading by
+        # then, so this sees the final SECRET_KEY and DEBUG after
+        # every override in settings/config.py. ready() runs after
+        # models and other modules may already have read SECRET_KEY
+        # at import time, which would freeze the unresolved value.
+        # In production the secret must be stable and explicit; see
+        # settings/secret_key.py.
+        from settings.secret_key import ensure_secret_key_resolved
+
+        ensure_secret_key_resolved()
+
     def ready(self):
         from .signals.thumbnails import connect_thumbnail_signals
         from .signals.cleanup_files import connect_cleanup_files_signals
