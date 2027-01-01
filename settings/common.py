@@ -7,7 +7,9 @@
 
 import os
 import os.path
+import secrets
 import sys
+import warnings
 from datetime import timedelta
 
 
@@ -246,7 +248,23 @@ DEFAULT_FILE_STORAGE = "taiga.base.storage.FileSystemStorage"
 
 FILE_UPLOAD_PERMISSIONS = 0o644
 
-SECRET_KEY = "aw3+t2r(8(0kkrhg8)gx6i96v5^kv%6cfep9wxfom0%7dy0m9e"
+# Never ship a known default SECRET_KEY: anyone who has read this file
+# could forge sessions and password-reset tokens for a deployment that
+# did not override it. Set TAIGA_SECRET_KEY in the environment (or
+# SECRET_KEY in settings/config.py) to a long random value that is the
+# same for every process. If neither is set, fall back to a random key
+# generated for this process only; sessions and tokens then stop
+# working on restart and differ between workers, which is annoying but
+# not silently insecure.
+SECRET_KEY = os.getenv("TAIGA_SECRET_KEY")
+if not SECRET_KEY:
+    SECRET_KEY = secrets.token_urlsafe(50)
+    warnings.warn(
+        "TAIGA_SECRET_KEY is not set; using a random SECRET_KEY for this "
+        "process only. Set TAIGA_SECRET_KEY (or SECRET_KEY in "
+        "settings/config.py) to a long random value for a stable key.",
+        stacklevel=2,
+    )
 
 TEMPLATES = [
     {
