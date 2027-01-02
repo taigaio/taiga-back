@@ -8,6 +8,7 @@
 from tempfile import NamedTemporaryFile
 
 from django.conf import settings
+from django.test import override_settings
 from django.urls import reverse
 from django.utils import timezone
 
@@ -29,6 +30,36 @@ def setup_module(module):
 
 def teardown_module(module):
     reconnect_signals()
+
+
+@override_settings(PRIVATE_USER_PROFILES=True)
+def test_user_retrieve_private_profiles(client, data):
+    url = reverse('users-detail', kwargs={"pk": data.registered_user.pk})
+
+    users = [
+        None,
+        data.registered_user,
+        data.other_user,
+        data.superuser,
+    ]
+
+    results = helper_test_http_method(client, 'get', url, None, users)
+    assert results == [401, 200, 200, 200]
+
+
+@override_settings(PRIVATE_USER_PROFILES=True)
+def test_user_by_username_private_profiles(client, data):
+    url = reverse('users-by-username')
+
+    users = [
+        None,
+        data.registered_user,
+        data.other_user,
+        data.superuser,
+    ]
+
+    results = helper_test_http_method(client, 'get', "{}?username={}".format(url, data.registered_user.username), None, users)
+    assert results == [401, 200, 200, 200]
 
 
 @pytest.fixture
