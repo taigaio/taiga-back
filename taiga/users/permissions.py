@@ -23,7 +23,7 @@ class IsTheSameUser(PermissionComponent):
 class CanRetrieveUser(PermissionComponent):
     def check_permissions(self, request, view, obj=None):
         if settings.PRIVATE_USER_PROFILES:
-            return obj and request.user and request.user.is_authenticated()
+            return obj and request.user and request.user.is_authenticated
 
         return True
 
